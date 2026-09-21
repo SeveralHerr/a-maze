@@ -6,6 +6,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import {
   ACTIONS,
@@ -33,10 +34,38 @@ import {
 } from './bindings.js';
 
 test('ACTIONS covers the contract vocabulary exactly once', () => {
-  const expected = ['confirm', 'back', 'pause', 'map', 'up', 'down', 'left', 'right', 'mute', 'chalk', 'auto', 'attack'];
+  // The ORDER is the contract here — an action's index is its bit — so this list is append-only
+  // and is spelled out on purpose. What it must not be is the only check: see the next test, which
+  // reads the vocabulary off `src/core/types.js` instead of off this line.
+  const expected = ['confirm', 'back', 'pause', 'map', 'up', 'down', 'left', 'right', 'mute', 'chalk', 'auto', 'attack', 'dig'];
   assert.deepEqual([...ACTIONS], expected);
-  assert.equal(ACTION_COUNT, 12);
+  assert.equal(ACTION_COUNT, 13);
+  assert.equal(ACTIONS.indexOf('dig'), 12, "'dig' is action 12 (§4.13): appended, nothing reordered");
   assert.equal(new Set(ACTIONS).size, ACTIONS.length);
+});
+
+test('ACTIONS is exactly the InputAction union in src/core/types.js — read from the file, not re-typed', () => {
+  // A hand-written list beside the real one is decoration: `'dig'` landed in the contract first
+  // (§4.13), and until this test nothing in src/input would have noticed the union growing a
+  // member that no key, button or bit could ever produce.
+  const src = readFileSync(new URL('../core/types.js', import.meta.url), 'utf8');
+  const hit = /@typedef\s*\{([^}]*)\}\s*InputAction\b/.exec(src);
+  assert.ok(hit, 'found the InputAction typedef in src/core/types.js');
+  const union = hit[1].split('|').map((m) => m.trim().replace(/^'|'$/g, ''));
+  // A floor, never an exact count: an extraction that silently matched nothing must fail here
+  // rather than pass the comparison below vacuously.
+  assert.ok(union.length >= 12, `the union parsed to ${union.length} members`);
+  for (const m of union) assert.match(m, /^[a-z]+$/, `"${m}" parsed as an action name`);
+  assert.deepEqual([...ACTIONS].sort(), [...union].sort());
+});
+
+test('every action is reachable from the default keyboard layout', () => {
+  // Derived from ACTIONS, so an action appended without a key fails here instead of shipping as a
+  // bit nothing can set. (The pad is allowed gaps — Auto Explore has no button — the keyboard is not.)
+  let reachable = 0;
+  for (const code of Object.keys(KEY_ACTION_MASK)) reachable |= KEY_ACTION_MASK[code];
+  assert.ok(ACTIONS.length >= 12, 'a floor: the loop below is not vacuous');
+  for (const a of ACTIONS) assert.ok(reachable & ACTION_BIT[a], `${a} has a default key`);
 });
 
 test('ACTION_BIT assigns one distinct bit per action, in ACTIONS order', () => {
@@ -77,6 +106,11 @@ test('keyboard layout matches the design: arrows turn, WASD moves, A/D strafe, Q
   assert.equal(KEY_HOLD.ShiftLeft, undefined);
   assert.equal(KEY_ACTION_MASK.ShiftLeft, undefined);
   assert.equal(KEY_ACTION_MASK.KeyC, ACTION_BIT.chalk);
+  // R digs (§4.13) and is an edge ONLY: a pickaxe is single-use, so there is no hold slot for a
+  // held key to keep firing through — the same shape as chalk, not the same shape as the sword.
+  assert.equal(KEY_ACTION_MASK.KeyR, ACTION_BIT.dig);
+  assert.equal(KEY_HOLD.KeyR, undefined, 'dig is never a hold');
+  assert.deepEqual([...DEFAULT_KEY_BINDINGS.KeyR], ['dig']);
   assert.equal(/** @type {any} */ (HOLD).SPRINT, undefined);
   // Every hold slot is reachable from the keyboard, and none points outside the array.
   const used = new Set(Object.values(KEY_HOLD));
@@ -133,6 +167,12 @@ test('gamepad standard mapping: A/B/Start/Back and the d-pad', () => {
   assert.equal(GAMEPAD_BUTTON_HOLD[7], HOLD.SWING, 'the right trigger is a hold as well as an edge');
   assert.equal(GAMEPAD_BUTTON_ACTION[2], ACTION_BIT.chalk, 'X chalks');
   assert.equal(GAMEPAD_BUTTON_ACTION[7], ACTION_BIT.attack, 'right trigger swings');
+  // The LEFT trigger digs (§4.13): it spends a single-use pickaxe, so it is a deliberate squeeze and
+  // an edge with no hold slot (asserted just above: button 6 holds nothing).
+  assert.equal(GAMEPAD_BUTTON_ACTION[6], ACTION_BIT.dig, 'left trigger digs');
+  assert.equal(GAMEPAD_BUTTON_ACTION[4], undefined, 'the left bumper stays unbound too');
+  // One button, one spend: no other pad button may carry the dig bit.
+  assert.equal(GAMEPAD_BUTTON_ACTION.filter((m) => m & ACTION_BIT.dig).length, 1);
   // Unbound buttons must read as undefined, never as 0 (= slot FORWARD). Button 5 stays unbound on
   // purpose: a grazed shoulder must not fire anything (same rule that keeps mute off the shoulders).
   assert.equal(GAMEPAD_BUTTON_HOLD[3], undefined);
@@ -329,6 +369,10 @@ test('describeControls generates the hints from the tables, so they follow a rem
   assert.equal(rows.Sprint, undefined, 'there is no sprint row');
   assert.equal(rows.Chalk.keys, 'C');
   assert.equal(rows.Chalk.pad, 'X');
+  assert.equal(rows.Pickaxe.keys, 'R', 'read off the binding table, like the Chalk row');
+  assert.equal(rows.Pickaxe.pad, 'LT');
+  const labels = CONTROL_HINTS.map((h) => h.label);
+  assert.equal(labels.indexOf('Pickaxe'), labels.indexOf('Chalk') + 1, 'the two wall verbs sit together');
   assert.equal(rows.Map.keys, 'M / Tab');
   assert.equal(rows.Pause.keys, 'Esc / P');
   assert.equal(rows.Mute.keys, 'N');
@@ -340,6 +384,8 @@ test('describeControls generates the hints from the tables, so they follow a rem
   const r = Object.fromEntries(remapped.map((h) => [h.label, h]));
   assert.equal(r.Move.keys, 'I S / ↑ ↓', 'letters pair with letters, arrows with arrows');
   assert.equal(r.Mute.keys, '—', 'an unbound control says so');
+  const dug = Object.fromEntries(describeControls(createBindings({ KeyR: [], KeyG: ['dig'] })).map((h) => [h.label, h]));
+  assert.equal(dug.Pickaxe.keys, 'G', 'the Pickaxe row follows a remap');
   assert.ok(Object.isFrozen(remapped));
   assert.deepEqual(describeControls(/** @type {any} */ (null)), CONTROL_HINTS);
 });

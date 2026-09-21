@@ -11,7 +11,7 @@
  * ## Invariants this module guarantees
  *
  * 1. **`poll()` allocates nothing.** One `InputFrame` object and one `Set` are created at
- *    construction and reused forever; actions travel as an `ACTION_COUNT`-bit integer mask (12
+ *    construction and reused forever; actions travel as an `ACTION_COUNT`-bit integer mask (13
  *    today — `bindings.js` owns that width, and the unpacking loop in `poll()` iterates
  *    `ACTION_COUNT`, so the two cannot go stale against each other) until the moment they
  *    are written into that `Set`. The only allocation left in the poll path is the array
@@ -248,7 +248,7 @@ const AUTO_LOCK_MAX_FAILS = 8;
  *   Forwards the whole `GameState` to the touch overlay (no-op without one); call it once per
  *   frame. The argument type is the overlay's OWN, imported rather than restated: the deck reads
  *   `phase`, `mode`, `settings.mapMode`, `settings.autoExplore`, `run.mapFound`, `run.chalk`,
- *   `perks.chalk` and `attack.st`, and the narrower annotation that used to sit here let a caller
+ *   `run.picks` (the PICK button, §4.13), `perks.chalk` and `attack.st`, and the narrower annotation that used to sit here let a caller
  *   pass `{phase:'playing'}`, type-check cleanly under `// @ts-check`, and silently get a deck
  *   with the wrong buttons and no swing ring.
  * @property {(tables: import('./bindings.js').BindingTables|null|undefined) => void} setBindings
@@ -429,7 +429,10 @@ export function createInput(canvasEl, opts) {
   /** @type {import('./touch-overlay.js').TouchOverlay|null} */
   let overlay = null;
 
-  /** Route an overlay button press into the same edge-triggered mask the keyboard uses. */
+  /**
+   * Route an overlay button press into the same edge-triggered mask the keyboard uses. Keyed by
+   * `ACTION_BIT`, so a new overlay button (PICK → `'dig'`, §4.13) needs no case here.
+   */
   const fireAction = (/** @type {InputAction} */ action) => {
     pendingMask |= ACTION_BIT[action] | 0;
   };

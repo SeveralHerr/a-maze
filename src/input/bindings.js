@@ -13,7 +13,7 @@
  * - **Physical keys, not characters.** Every keyboard table is keyed by `KeyboardEvent.code`
  *   (`KeyW`, `ArrowUp`, …) so the layout is identical on QWERTY, AZERTY, Dvorak and Colemak.
  *   `event.key` is deliberately never consulted except by the `codeFromKey` fallback below.
- * - **Actions are a 12-bit mask.** The twelve `InputAction` values map to bits 0…11 (`ACTION_BIT`),
+ * - **Actions are a 13-bit mask.** The thirteen `InputAction` values map to bits 0…12 (`ACTION_BIT`),
  *   so an entire poll's worth of edge-triggered actions is one integer. Accumulating input from
  *   three devices into a number instead of a `Set` is what makes `poll()` allocation-free; the
  *   `Set` in `InputFrame` is filled from the mask once per poll.
@@ -26,7 +26,8 @@
  *   job — the input module reports what the player did, never what it meant.
  *
  * Layout (ARCHITECTURE.md §1 "Controls"): arrows turn, `WASD` moves, `A`/`D` strafe, `Q`/`E` also
- * turn, `C` chalks the wall ahead (Chalk unlock). There is no sprint (ARCHITECTURE.md §1).
+ * turn, `C` chalks the wall ahead (Chalk unlock), `R` swings the pickaxe at it (Deep wave, §4.13).
+ * There is no sprint (ARCHITECTURE.md §1).
  *
  * @see ARCHITECTURE.md section 4.3 (`@see` parses its argument as a reference, so no § here)
  */
@@ -54,6 +55,7 @@ export const ACTIONS = Object.freeze([
   'chalk', // 9 — mark the wall ahead (ARCHITECTURE.md §4.9)
   'auto', // 10 — toggle Auto Explore (ARCHITECTURE.md §4.10)
   'attack', // 11 — swing the sword (New Descent, ARCHITECTURE.md §4.11)
+  'dig', // 12 — spend a pickaxe on the wall ahead (Deep wave, ARCHITECTURE.md §4.13)
 ]);
 
 /** Number of distinct actions (= number of meaningful bits in an action mask). */
@@ -159,6 +161,10 @@ export const DEFAULT_KEY_BINDINGS = Object.freeze({
   KeyE: Object.freeze(['turnRight']),
   ArrowRight: Object.freeze(['turnRight', 'right']),
   KeyC: Object.freeze(['chalk']),
+  // An edge with no hold slot, like chalk and for the same reason: it spends something (a
+  // single-use pickaxe, §4.13), so a held key must dig exactly once. `R` is the free key beside
+  // `F` (attack): one finger covers both, and neither is a movement key.
+  KeyR: Object.freeze(['dig']),
   KeyF: Object.freeze(['attack', 'swing']),
   Enter: Object.freeze(['confirm']),
   NumpadEnter: Object.freeze(['confirm']),
@@ -312,6 +318,7 @@ export const DEADZONE = 0.18;
 /**
  * Standard-mapping button index → action bitmask.
  * `0` A/Cross = confirm, `1` B/Circle = back, `2` X/Square = chalk, `3` Y/Triangle = mute,
+ * `6` LT/L2 = dig, `7` RT/R2 = attack,
  * `8` Select/Back/View = map,
  * `9` Start/Menu = pause,
  * `12…15` d-pad = menu navigation (also movement, see `GAMEPAD_BUTTON_HOLD`).
@@ -329,6 +336,10 @@ GAMEPAD_BUTTON_ACTION[3] = ACTION_BIT.mute;
 // The right trigger swings. Not the bumper (5): that one is deliberately left unbound so a grazed
 // shoulder cannot fire anything, which is the same rule that keeps mute off the shoulders.
 GAMEPAD_BUTTON_ACTION[7] = ACTION_BIT.attack;
+// The LEFT trigger digs (Deep wave, §4.13). A pickaxe is single-use, so the button that spends it
+// has to be a deliberate squeeze: a trigger has the travel a grazed bumper does not, which is why
+// both bumpers (4, 5) stay unbound. Edge only — there is no hold slot, so a held trigger digs once.
+GAMEPAD_BUTTON_ACTION[6] = ACTION_BIT.dig;
 GAMEPAD_BUTTON_ACTION[8] = ACTION_BIT.map;
 GAMEPAD_BUTTON_ACTION[9] = ACTION_BIT.pause;
 GAMEPAD_BUTTON_ACTION[12] = ACTION_BIT.up;
@@ -542,6 +553,7 @@ export function describeControls(tables) {
     Object.freeze({ label: 'Look', keys: 'Mouse', pad: 'Right stick' }),
     Object.freeze({ label: 'Attack', keys: listRow(labelsForAction(t, ACTION_BIT.attack)), pad: 'RT' }),
     Object.freeze({ label: 'Chalk', keys: listRow(labelsForAction(t, ACTION_BIT.chalk)), pad: 'X' }),
+    Object.freeze({ label: 'Pickaxe', keys: listRow(labelsForAction(t, ACTION_BIT.dig)), pad: 'LT' }),
     Object.freeze({ label: 'Map', keys: listRow(labelsForAction(t, ACTION_BIT.map)), pad: 'View' }),
     Object.freeze({ label: 'Pause', keys: listRow(labelsForAction(t, ACTION_BIT.pause)), pad: 'Menu' }),
     Object.freeze({ label: 'Mute', keys: listRow(labelsForAction(t, ACTION_BIT.mute)), pad: 'Y' }),

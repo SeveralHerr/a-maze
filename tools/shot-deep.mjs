@@ -1,0 +1,428 @@
+// Deep-wave feature shots (ARCHITECTURE.md §4.13): drives the real game in headless Chrome, stages
+// each of the seven features with EVERY precondition it is behind, asserts from the game's own state
+// that the subject is actually in front of the camera, and only then writes the PNG.
+//
+//   node tools/shot-deep.mjs --tag deep              # all shots → logs/deep-<tag>/<shot>.png
+//   node tools/shot-deep.mjs --tag x --only thief-stolen,spikes
+//
+// CLAUDE.md "a shot named for a thing is not a shot of it": every shot carries a `subject` check —
+// distance, bearing inside the view cone and an unobstructed sight line for a creature or an item, the
+// tile value under the view ray for a wall — and a shot whose check fails is reported as FAILED and
+// fails the run. The report lands in logs/deep-<tag>/report.json.
+//
+// Needs `npm run serve` running and a Chrome/Edge binary (CHROME_PATH overrides).
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import puppeteer from 'puppeteer-core';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const args = process.argv.slice(2);
+const arg = (name, def) => {
+  const i = args.indexOf('--' + name);
+  return i >= 0 && i + 1 < args.length ? args[i + 1] : def;
+};
+const TAG = arg('tag', 'deep');
+const URL_BASE = arg('url', 'http://localhost:5173');
+const SEED = Number(arg('seed', '1337'));
+const ONLY = arg('only', '');
+const WANT = ONLY ? new Set(ONLY.split(',').map((s) => s.trim())) : null;
+const OUT = path.join(ROOT, 'logs', 'deep-' + TAG);
+fs.mkdirSync(OUT, { recursive: true });
+const VIEWPORT = { width: 1280, height: 720, deviceScaleFactor: 1, isMobile: false, hasTouch: false };
+
+function findChrome() {
+  const cands = [
+    process.env.CHROME_PATH,
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Google/Chrome/Application/chrome.exe'),
+    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+    'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  ].filter(Boolean);
+  for (const c of cands) if (fs.existsSync(c)) return c;
+  throw new Error('Chrome not found; set CHROME_PATH');
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function waitFor(page, fn, timeout, label) {
+  const t0 = Date.now();
+  for (;;) {
+    if (await page.evaluate(fn)) return;
+    if (Date.now() - t0 > timeout) throw new Error('timeout waiting for ' + label);
+    await sleep(60);
+  }
+}
+
+// ─── In-page staging helpers (serialised into the page once) ─────────────────────────────────
+
+function installStage() {
+  const G = window.__game;
+  const DX = [1, 0, -1, 0];
+  const DY = [0, 1, 0, -1];
+  const S = {
+    st: () => G.state(),
+    /** Longest straight run of floor: {x, y, d, n}. Optionally one that ENDS in a tile of `endKind`. */
+    corridor(min, endKind) {
+      const { tiles, width, height } = S.st().levelData.maze;
+      let best = null;
+      for (let y = 1; y < height - 1; y++) {
+        for (let x = 1; x < width - 1; x++) {
+          if (tiles[y * width + x] !== 0) continue;
+          for (let d = 0; d < 4; d++) {
+            // Start only at a run's beginning, so a run is measured once.
+            if (tiles[(y - DY[d]) * width + x - DX[d]] === 0) continue;
+            let n = 0;
+            while (tiles[(y + DY[d] * (n + 1)) * width + x + DX[d] * (n + 1)] === 0) n++;
+            const end = tiles[(y + DY[d] * (n + 1)) * width + x + DX[d] * (n + 1)];
+            if (n < min) continue;
+            if (endKind !== undefined && end !== endKind) continue;
+            if (best === null || n > best.n) best = { x, y, d, n };
+          }
+        }
+      }
+      return best;
+    },
+    /** Stand at tile (x,y) + `back` tiles along −d, looking along d. */
+    place(x, y, angle) {
+      const p = S.st().player;
+      p.x = p.px = x;
+      p.y = p.py = y;
+      p.angle = p.pangle = angle;
+      p.vx = p.vy = 0;
+      p.shake = 0;
+    },
+    /** Make the run safe to photograph: full tank, full health, no wounds pending. */
+    steady() {
+      const s = S.st();
+      s.run.fuel = s.run.fuelMax;
+      s.run.hp = s.run.hpMax;
+      s.run.iframes = 0;
+      s.run.torchStolen = false;
+      if (s.settings) s.settings.mapMode = 'off';
+    },
+    /** Park every creature outside the map's playable area, asleep, so a shot owns its floor. */
+    clear() {
+      for (const e of S.st().enemies) {
+        e.st = 6;
+        e.hp = 0;
+        e.t = 99;
+        e.awake = false;
+        e.carry = false;
+        e.x = e.px = 0.5;
+        e.y = e.py = 0.5;
+      }
+    },
+    /** Revive pool slot i as `kind` at (x, y). `stats` = [hp, damage]. */
+    summon(i, kind, x, y, hp, extra) {
+      const e = S.st().enemies[i];
+      Object.assign(e, { kind, x, y, px: x, py: y, hp, hpMax: hp, st: 0, t: 0, cool: 0, awake: false, hurt: 0, hunt: 0, poise: 0, kx: 0, ky: 0, kt: 0, prey: -1, carry: false, back: -1, damage: 1, lkx: x, lky: y, angle: 0 }, extra || {});
+      return e;
+    },
+    /** Is world point (x, y) in front of the camera, close, and not behind a wall? */
+    inView(x, y, maxDist) {
+      const s = S.st();
+      const p = s.player;
+      const dx = x - p.x;
+      const dy = y - p.y;
+      const d = Math.hypot(dx, dy);
+      let a = Math.atan2(dy, dx) - p.angle;
+      a = Math.atan2(Math.sin(a), Math.cos(a));
+      const { tiles, width } = s.levelData.maze;
+      let clear = true;
+      for (let k = 1; k < 40; k++) {
+        const t = k / 40;
+        if (tiles[Math.floor(p.y + dy * t) * width + Math.floor(p.x + dx * t)] !== 0) clear = false;
+      }
+      return { ok: d <= maxDist && Math.abs(a) < 0.45 && clear, d: +d.toFixed(2), bearing: +a.toFixed(2), clear };
+    },
+    /** The tile value the centre of the view is looking at, within `reach`. */
+    lookingAt(reach) {
+      const s = S.st();
+      const p = s.player;
+      const { tiles, width } = s.levelData.maze;
+      for (let k = 1; k <= reach * 20; k++) {
+        const t = tiles[Math.floor(p.y + Math.sin(p.angle) * (k / 20)) * width + Math.floor(p.x + Math.cos(p.angle) * (k / 20))];
+        if (t !== 0) return { tile: t, d: k / 20 };
+      }
+      return { tile: 0, d: reach };
+    },
+    DX,
+    DY,
+  };
+  window.__stage = S;
+  return true;
+}
+
+// ─── Run ─────────────────────────────────────────────────────────────────────────────────────
+
+const report = { tag: TAG, seed: SEED, shots: [], errors: [] };
+const want = (name) => !WANT || WANT.has(name);
+
+/**
+ * Stage (in page), let the frame settle, check the subject, shoot.
+ * @param {import('puppeteer-core').Page} page
+ * @param {string} name
+ * @param {string} feature which of the seven this is evidence for
+ * @param {() => any} stage runs in the page; returns the subject check `{ok, ...detail}`
+ * @param {number} [settleMs]
+ */
+async function shot(page, name, feature, stage, settleMs = 450) {
+  if (!want(name)) return;
+  const staged = await page.evaluate(stage);
+  await sleep(settleMs);
+  const file = path.join(OUT, name + '.png');
+  await page.screenshot({ path: file });
+  const ok = !!(staged && staged.ok);
+  report.shots.push({ name, feature, ok, subject: staged });
+  console.log(`[${ok ? 'shot' : 'FAILED'}] ${name.padEnd(18)} ${feature.padEnd(16)} ${JSON.stringify(staged)}`);
+}
+
+const browser = await puppeteer.launch({
+  executablePath: findChrome(),
+  headless: true,
+  args: ['--no-sandbox', '--disable-gpu-vsync', '--autoplay-policy=no-user-gesture-required'],
+});
+
+let page;
+try {
+  page = await browser.newPage();
+  page.on('console', (m) => {
+    if (m.type() === 'error') report.errors.push(m.text());
+  });
+  page.on('pageerror', (e) => report.errors.push(String((e && e.stack) || e)));
+  await page.setViewport(VIEWPORT);
+  await page.goto(`${URL_BASE}/?headless=1&seed=${SEED}`, { waitUntil: 'load', timeout: 30000 });
+  await waitFor(page, () => window.__game && window.__game.ready === true, 20000, 'ready');
+  await page.evaluate((seed) => window.__game.dispatch({ type: 'newGame', seed, mode: 'combat' }), SEED);
+  await waitFor(page, () => window.__game.state().phase === 'playing', 30000, 'playing (floor 1)');
+  // Floor 3 is the first floor with everything on it: spikes and a Pilferer from 2, a Gorger and
+  // carrion from 3. Descend through the real path, so the floors are built by the real request.
+  for (const floor of [2, 3]) {
+    await page.evaluate(() => {
+      window.__game.dispatch({ type: 'debugWin' });
+      window.__game.dispatch({ type: 'nextLevel' });
+    });
+    await waitFor(page, () => window.__game.state().phase === 'playing', 30000, `playing (floor ${floor})`);
+  }
+  await page.evaluate(installStage);
+  const floorInfo = await page.evaluate(() => {
+    const s = window.__game.state();
+    const d = s.levelData.deep || { seals: [], rooms: [], spikes: [] };
+    const kinds = {};
+    for (const e of s.enemies) kinds[e.st === 6 ? 'carrion' : e.kind] = (kinds[e.st === 6 ? 'carrion' : e.kind] || 0) + 1;
+    return { level: s.level, mode: s.mode, seals: d.seals.length, spikes: d.spikes.length, picks: s.levelData.items.filter((i) => i.kind === 'pick').length, spawned: kinds };
+  });
+  report.floor = floorInfo;
+  console.log('[floor]', JSON.stringify(floorInfo));
+  await sleep(1500); // let the level-start banner clear
+
+  // 1 ── Remains: two bodies down a corridor, one near and one further on.
+  await shot(page, 'remains', '1 remains', () => {
+    const S = window.__stage;
+    S.steady();
+    S.clear();
+    const c = S.corridor(6);
+    const a = Math.atan2(S.DY[c.d], S.DX[c.d]);
+    S.place(c.x + 0.5, c.y + 0.5, a);
+    const near = S.summon(0, 'crawler', c.x + 0.5 + S.DX[c.d] * 1.7, c.y + 0.5 + S.DY[c.d] * 1.7, 1, { st: 6, hp: 0, t: 99 });
+    S.summon(1, 'wraith', c.x + 0.5 + S.DX[c.d] * 3.4, c.y + 0.5 + S.DY[c.d] * 3.4, 1, { st: 6, hp: 0, t: 99 });
+    return { ...S.inView(near.x, near.y, 3), dead: near.st === 6 };
+  });
+
+  // 2 ── Carrion + the Gorger feeding: a body the player did not make, and the thing that made it.
+  await shot(page, 'gorger-feeding', '2 carrion / 3 gorger', () => {
+    const S = window.__stage;
+    S.steady();
+    S.clear();
+    const c = S.corridor(6);
+    const a = Math.atan2(S.DY[c.d], S.DX[c.d]);
+    S.place(c.x + 0.5, c.y + 0.5, a);
+    const g = S.summon(0, 'gorger', c.x + 0.5 + S.DX[c.d] * 3.2, c.y + 0.5 + S.DY[c.d] * 3.2, 9999, { st: 8, angle: a + Math.PI });
+    S.summon(1, 'crawler', c.x + 0.5 + S.DX[c.d] * 2.5, c.y + 0.5 + S.DY[c.d] * 2.5, 1, { st: 6, hp: 0, t: 99 });
+    // Asleep and feeding: it must not have noticed the camera, or this is a shot of a chase.
+    g.cool = 99;
+    return { ...S.inView(g.x, g.y, 4), feeding: g.st === 8, dread: +window.__game.state().derived.dread.toFixed(2) };
+  }, 250);
+
+  // 3 ── The Gorger awake, rearing to strike, with the dread vignette pulled in.
+  await shot(page, 'gorger-strike', '3 gorger + dread', () => {
+    const S = window.__stage;
+    S.steady();
+    S.clear();
+    const c = S.corridor(6);
+    const a = Math.atan2(S.DY[c.d], S.DX[c.d]);
+    S.place(c.x + 0.5, c.y + 0.5, a);
+    const g = S.summon(0, 'gorger', c.x + 0.5 + S.DX[c.d] * 2.1, c.y + 0.5 + S.DY[c.d] * 2.1, 9999, { st: 2, t: 0, awake: true, angle: a + Math.PI, cool: 9 });
+    window.__game.state().run.iframes = 5;
+    return { ...S.inView(g.x, g.y, 3), winding: g.st === 2 };
+  }, 300);
+
+  // 4a ── The Pilferer closing in, torch still in hand.
+  await shot(page, 'thief-approach', '4 pilferer', () => {
+    const S = window.__stage;
+    S.steady();
+    S.clear();
+    const c = S.corridor(6);
+    const a = Math.atan2(S.DY[c.d], S.DX[c.d]);
+    S.place(c.x + 0.5, c.y + 0.5, a);
+    const t = S.summon(0, 'thief', c.x + 0.5 + S.DX[c.d] * 2.2, c.y + 0.5 + S.DY[c.d] * 2.2, 9999, { st: 0, angle: a + Math.PI });
+    // Held still for the camera: asleep with a long cooldown, facing us.
+    t.cool = 99;
+    window.__game.state().run.iframes = 5;
+    return { ...S.inView(t.x, t.y, 3) };
+  }, 200);
+
+  // 4b ── …and gone: the torch is stolen, the screen is dark, the flame is running away.
+  await shot(page, 'thief-stolen', '4 pilferer', () => {
+    const S = window.__stage;
+    S.steady();
+    S.clear();
+    const c = S.corridor(7);
+    const a = Math.atan2(S.DY[c.d], S.DX[c.d]);
+    S.place(c.x + 0.5, c.y + 0.5, a);
+    const t = S.summon(0, 'thief', c.x + 0.5 + S.DX[c.d] * 3.0, c.y + 0.5 + S.DY[c.d] * 3.0, 9999, { st: 0, carry: true, angle: a, cool: 99 });
+    const s = window.__game.state();
+    s.run.torchStolen = true;
+    return { ...S.inView(t.x, t.y, 4), stolen: s.run.torchStolen, carrying: t.carry };
+  }, 900);
+
+  // 5a ── A pickaxe on the floor, and the HUD chip once it is carried.
+  await shot(page, 'pickaxe-item', '5 pickaxe', () => {
+    const S = window.__stage;
+    S.steady();
+    S.clear();
+    const s = window.__game.state();
+    const c = S.corridor(5);
+    const a = Math.atan2(S.DY[c.d], S.DX[c.d]);
+    S.place(c.x + 0.5, c.y + 0.5, a);
+    // A REAL pickaxe item of this floor, moved into the corridor (its bucket is not needed to draw it).
+    const pick = s.levelData.items.find((i) => i.kind === 'pick' && !i.taken);
+    if (!pick) return { ok: false, why: 'this floor has no pickaxe item' };
+    pick.x = c.x + 0.5 + S.DX[c.d] * 1.6;
+    pick.y = c.y + 0.5 + S.DY[c.d] * 1.6;
+    s.run.picks = 2;
+    return { ...S.inView(pick.x, pick.y, 3), picks: s.run.picks };
+  });
+
+  // 5b ── Dig: the wall at the end of a corridor, through the real action, mid-dust.
+  if (want('pickaxe-dig')) {
+    const before = await page.evaluate(() => {
+      const S = window.__stage;
+      S.steady();
+      S.clear();
+      const s = window.__game.state();
+      const c = S.corridor(3, 1);
+      const a = Math.atan2(S.DY[c.d], S.DX[c.d]);
+      S.place(c.x + 0.5 + S.DX[c.d] * (c.n - 0.15), c.y + 0.5 + S.DY[c.d] * (c.n - 0.15), a);
+      s.run.picks = 1;
+      return { breaks: s.breaks.length, looking: S.lookingAt(1.6) };
+    });
+    await sleep(250);
+    await page.evaluate(() => window.__game.input.inject({ pressed: ['dig'] }));
+    await sleep(140);
+    await page.evaluate(() => window.__game.input.clear());
+    await shot(page, 'pickaxe-dig', '5 pickaxe', () => {
+      const s = window.__game.state();
+      return { ok: s.breaks.length > 0 && s.run.picks === 0, breaks: s.breaks.length, picksLeft: s.run.picks, nowLookingAt: window.__stage.lookingAt(1.6) };
+    }, 120);
+    report.shots[report.shots.length - 1].before = before;
+  }
+
+  // 6 ── A spiked wall, square on, by torchlight.
+  await shot(page, 'spikes', '6 spiked walls', () => {
+    const S = window.__stage;
+    S.steady();
+    S.clear();
+    const c = S.corridor(2, 3);
+    if (!c) return { ok: false, why: 'no corridor on this floor ends in a spiked wall' };
+    const a = Math.atan2(S.DY[c.d], S.DX[c.d]);
+    const back = Math.min(c.n, 1.4);
+    S.place(c.x + 0.5 + S.DX[c.d] * (c.n - back), c.y + 0.5 + S.DY[c.d] * (c.n - back), a);
+    const look = S.lookingAt(4);
+    return { ok: look.tile === 3, ...look };
+  });
+
+  // 7a ── A secret chamber's seal: the cracked wall, as the floor generated it.
+  let sealIdx = -1;
+  if (want('secret-cracked') || want('secret-crumbling') || want('secret-open')) {
+    sealIdx = await page.evaluate(() => {
+      const S = window.__stage;
+      S.steady();
+      S.clear();
+      const s = window.__game.state();
+      const { tiles, width } = s.levelData.maze;
+      const rooms = new Set(s.levelData.deep.rooms);
+      for (const seal of s.levelData.deep.seals) {
+        if (tiles[seal] !== 2) continue;
+        const sx = seal % width;
+        const sy = (seal - sx) / width;
+        for (let d = 0; d < 4; d++) {
+          const ox = sx + S.DX[d];
+          const oy = sy + S.DY[d];
+          if (tiles[oy * width + ox] !== 0 || rooms.has(oy * width + ox)) continue;
+          // One more tile back if the corridor allows, so the whole cracked face is in frame.
+          const bx = ox + S.DX[d];
+          const by = oy + S.DY[d];
+          const room = tiles[by * width + bx] === 0;
+          S.place(ox + 0.5 + (room ? S.DX[d] * 0.45 : 0), oy + 0.5 + (room ? S.DY[d] * 0.45 : 0), Math.atan2(-S.DY[d], -S.DX[d]));
+          return seal;
+        }
+      }
+      return -1;
+    });
+  }
+  await shot(page, 'secret-cracked', '7 secret chamber', () => {
+    const look = window.__stage.lookingAt(3);
+    return { ok: look.tile === 2, ...look };
+  });
+  // 7b ── one real sword blow later.
+  if (sealIdx >= 0 && (want('secret-crumbling') || want('secret-open'))) {
+    await page.evaluate(() => {
+      const S = window.__stage;
+      const s = window.__game.state();
+      const p = s.player;
+      // Step up to the wall: the sword reaches 1.55 tiles.
+      const look = S.lookingAt(3);
+      p.x = p.px = p.x + Math.cos(p.angle) * Math.max(0, look.d - 0.9);
+      p.y = p.py = p.y + Math.sin(p.angle) * Math.max(0, look.d - 0.9);
+    });
+    await page.evaluate(() => window.__game.input.inject({ pressed: ['attack'] }));
+    await sleep(120);
+    await page.evaluate(() => window.__game.input.clear());
+    await sleep(700);
+    await shot(page, 'secret-crumbling', '7 secret chamber', () => {
+      const look = window.__stage.lookingAt(3);
+      return { ok: look.tile === 4, ...look };
+    }, 100);
+    // 7c ── and the second: through, with the hoard in view.
+    await page.evaluate(() => window.__game.input.inject({ pressed: ['attack'] }));
+    await sleep(120);
+    await page.evaluate(() => window.__game.input.clear());
+    await sleep(900);
+    await shot(page, 'secret-open', '7 secret chamber', () => {
+      const s = window.__game.state();
+      const w = s.levelData.maze.width;
+      const rooms = new Set(s.levelData.deep.rooms);
+      const loot = s.levelData.items.filter((i) => !i.taken && rooms.has(Math.floor(i.y) * w + Math.floor(i.x)));
+      const look = window.__stage.lookingAt(6);
+      return { ok: s.breaks.length > 0 && look.d > 1.2 && loot.length > 0, broken: s.breaks.length, lootOnFloor: loot.map((i) => i.kind), openAhead: look.d };
+    }, 1200);
+  }
+} catch (err) {
+  report.errors.push(String((err && err.stack) || err));
+  console.error(err);
+} finally {
+  await browser.close();
+}
+
+fs.writeFileSync(path.join(OUT, 'report.json'), JSON.stringify(report, null, 2));
+const failed = report.shots.filter((s) => !s.ok);
+console.log(`\n${report.shots.length - failed.length}/${report.shots.length} shots contain their subject; ${report.errors.length} page error(s) → ${path.relative(ROOT, OUT)}`);
+for (const e of report.errors.slice(0, 5)) console.log('  error:', e.split('\n')[0]);
+process.exit(failed.length > 0 || report.errors.length > 0 ? 1 : 0);

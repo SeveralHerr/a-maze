@@ -45,7 +45,7 @@ import { validateMaze } from '../src/maze/validator.js';
 import { buildLevel } from '../src/maze/level.js';
 import { fuelBudget, walkRefuelChain } from '../src/maze/populate.js';
 import { TILE, DIR_DX, DIR_DY } from '../src/maze/constants.js';
-import { levelParams } from '../src/state/balance.js';
+import { deepParams, levelParams } from '../src/state/balance.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const QUICK = process.argv.includes('--quick');
@@ -582,11 +582,118 @@ function runLevels() {
   return { levels, built, worstReserve, worstFeasibility };
 }
 
+// ── New Descent's stamped floors (ARCHITECTURE.md §4.13) ───────────────────────────────────────
+
+/** Seeds per level for the deep sweep. Fewer than the campaign's: every level is built twice. */
+const DEEP_SEEDS = QUICK ? 2 : 8;
+
+/**
+ * Build every campaign level twice — as Classic builds it and as New Descent does — and assert the
+ * promises `src/maze/deep.js` makes: the stamped floor IS the classic floor plus stamps; a chamber is
+ * really sealed and nothing else is orphaned; no flask and no scroll is walled in; the refuel chain
+ * walks exactly as it did; every chamber holds something; every spiked wall can be touched.
+ * Reports the chamber YIELD per level as a spread (min/max and floors with none), because "how
+ * often does a player actually meet this" is a question about the tail, not the mean.
+ * @returns {{levels:Array<{level:number, chambersMin:number, chambersMax:number, none:number, spikesMin:number, picksMin:number}>, built:number}}
+ */
+function runDeep() {
+  const levels = [];
+  let built = 0;
+  for (let level = 1; level <= LEVELS; level++) {
+    const params = levelParams(level);
+    const want = deepParams(level);
+    let cMin = Infinity;
+    let cMax = 0;
+    let none = 0;
+    let sMin = Infinity;
+    let pMin = Infinity;
+    for (let k = 0; k < DEEP_SEEDS; k++) {
+      const seed = (level * 104729 + k * 7919 + 17) >>> 0;
+      const where = `deep L${level} seed ${seed}`;
+      const classic = buildLevel(params, seed);
+      const data = buildLevel({ ...params, deep: want }, seed);
+      built++;
+      const deep = data.deep;
+      if (!deep) {
+        fail(where, 'no deep block on a level built with deep params');
+        continue;
+      }
+      const { maze, items } = data;
+      const tiles = maze.tiles;
+      const w = maze.width;
+      for (let i = 0; i < tiles.length; i++) {
+        const t = tiles[i];
+        const base = t === TILE.CRACKED ? TILE.FLOOR : t === TILE.SPIKED ? TILE.WALL : t;
+        if (base !== classic.maze.tiles[i]) {
+          fail(where, `tile ${i} is not the classic tile plus a stamp`);
+          break;
+        }
+      }
+      if (items.length < classic.items.length) fail(where, 'stamping removed items');
+      for (let i = 0; i < classic.items.length && i < items.length; i++) {
+        const a = classic.items[i];
+        const b = items[i];
+        if (a.kind !== b.kind || a.x !== b.x || a.y !== b.y) {
+          fail(where, `classic item ${i} moved`);
+          break;
+        }
+      }
+      // Reachability with every seal shut.
+      const seen = new Uint8Array(tiles.length);
+      const stack = [maze.start.y * w + maze.start.x];
+      seen[stack[0]] = 1;
+      while (stack.length > 0) {
+        const cur = /** @type {number} */ (stack.pop());
+        for (const ni of [cur + 1, cur - 1, cur + w, cur - w]) {
+          if (seen[ni] === 1 || tiles[ni] !== TILE.FLOOR) continue;
+          seen[ni] = 1;
+          stack.push(ni);
+        }
+      }
+      const rooms = new Set(deep.rooms);
+      for (let i = 0; i < tiles.length; i++) {
+        if (tiles[i] !== TILE.FLOOR) continue;
+        if (rooms.has(i) && seen[i] === 1) fail(where, `chamber tile ${i} is reachable with its seal shut`);
+        if (!rooms.has(i) && seen[i] === 0) fail(where, `corridor tile ${i} was orphaned by a seal`);
+      }
+      if (seen[maze.exit.y * w + maze.exit.x] !== 1) fail(where, 'the exit was sealed in');
+      for (const it of classic.items) {
+        if (it.kind !== 'gem' && rooms.has(Math.floor(it.y) * w + Math.floor(it.x))) fail(where, `${it.kind} walled into a chamber`);
+      }
+      const before = walkRefuelChain(classic.maze, classic.validation, classic.items, params);
+      const after = walkRefuelChain(maze, data.validation, classic.items, params);
+      if (after.ok !== before.ok || after.maxGap !== before.maxGap) fail(where, 'the refuel chain walks differently on the stamped floor');
+      if (deep.seals.length > 0) {
+        const held = items.filter((it) => rooms.has(Math.floor(it.y) * w + Math.floor(it.x))).length;
+        if (held < deep.seals.length) fail(where, `${deep.seals.length} chambers hold only ${held} items`);
+      }
+      for (const s of deep.spikes) {
+        if (tiles[s] !== TILE.SPIKED) fail(where, `spike ${s} is not stamped`);
+        if (tiles[s + 1] !== TILE.FLOOR && tiles[s - 1] !== TILE.FLOOR && tiles[s + w] !== TILE.FLOOR && tiles[s - w] !== TILE.FLOOR) {
+          fail(where, `spiked wall ${s} faces no corridor`);
+        }
+      }
+      const picks = items.filter((it) => it.kind === 'pick').length;
+      cMin = Math.min(cMin, deep.seals.length);
+      cMax = Math.max(cMax, deep.seals.length);
+      if (deep.seals.length === 0) none++;
+      sMin = Math.min(sMin, deep.spikes.length);
+      pMin = Math.min(pMin, picks);
+    }
+    // The promise, asserted on the tail: from floor 2 on, EVERY floor has a chamber and its spikes.
+    if (level >= 2 && cMin < 1) fail(`deep L${level}`, `a floor with no secret chamber (${none}/${DEEP_SEEDS})`);
+    if (want.spikes > 0 && sMin < want.spikes) fail(`deep L${level}`, `only ${sMin} of ${want.spikes} spiked walls placed`);
+    levels.push({ level, chambersMin: cMin, chambersMax: cMax, none, spikesMin: sMin, picksMin: pMin });
+  }
+  return { levels, built };
+}
+
 // ── Run ────────────────────────────────────────────────────────────────────────────────────────
 
 const started = performance.now();
 const matrix = runMatrix(started + TIME_BUDGET_MS);
 const campaign = runLevels();
+const deepSweep = runDeep();
 const ms = Math.round(performance.now() - started);
 
 const probe = levelParams(1);
@@ -658,6 +765,8 @@ const report = {
   ms,
   matrixMazes: matrix.mazes,
   levelsBuilt: campaign.built,
+  deepBuilt: deepSweep.built,
+  deepLevels: deepSweep.levels,
   truncated: matrix.truncated,
   levelSeeds: LEVEL_SEEDS,
   balanceDensityFields: hasDensity,
@@ -672,6 +781,16 @@ fs.mkdirSync(path.join(ROOT, 'logs'), { recursive: true });
 fs.writeFileSync(path.join(ROOT, 'logs', 'validate-mazes.json'), `${JSON.stringify(report, null, 2)}\n`);
 
 if (matrix.truncated) console.log(`\n  note: the ${TIME_BUDGET_MS / 1000} s budget cut the matrix short; coverage is partial.`);
+{
+  const l1 = deepSweep.levels[0];
+  const worst = deepSweep.levels.slice(1).reduce((a, b) => (b.chambersMin < a.chambersMin ? b : a), deepSweep.levels[1]);
+  console.log(
+    `\n  New Descent (§4.13) — ${deepSweep.built} stamped floors, ${DEEP_SEEDS} seeds per level: ` +
+      `L1 chambers ${l1.chambersMin}–${l1.chambersMax} (${l1.none}/${DEEP_SEEDS} floors with none); ` +
+      `fewest on any deeper floor ${worst.chambersMin} (L${worst.level}); no flask or scroll walled in; refuel chain unchanged`,
+  );
+}
+
 if (failures.length > 0) {
   console.log(`\n  ${failures.length} FAILURE(S):`);
   for (const f of failures.slice(0, 50)) console.log(`    ${f}`);

@@ -910,6 +910,9 @@ test('gamepad: buttons are edge-triggered and d-pad moves', () => {
   assert.ok(tap([3]).has('mute'), 'Y mutes');
   assert.equal(tap([5]).size, 0, 'RB is not a mute a resting thumb can graze');
   assert.ok(tap([2]).has('chalk'), 'X chalks');
+  // The left trigger digs (§4.13); the bumper beside it stays as dead as the right one.
+  assert.deepEqual([...tap([6])], ['dig'], 'LT digs, and does nothing else');
+  assert.equal(tap([4]).size, 0, 'LB is not a dig a resting finger can graze');
 
   // D-pad: up/down move, left/right turn, and they also navigate menus.
   t.env.setGamepads([fakePad({ pressed: [12] })]);
@@ -1470,5 +1473,72 @@ test('updateOverlay forwards the phase to the on-screen controls', () => {
   assert.equal(layer.style.display, 'none', 'menus own the screen while paused');
   t.input.updateOverlay({ phase: 'playing' });
   assert.equal(layer.style.display, '');
+  t.input.destroy();
+});
+
+// ─── The pickaxe: 'dig' from all three devices (Deep wave, ARCHITECTURE.md §4.13) ────────────────
+
+test("dig: R fires one 'dig' edge, a held or repeating key never digs twice, and it is not a hold", () => {
+  const t = setup({ playing: true });
+  t.keyDown('KeyR');
+  t.keyDown('KeyR', { repeat: true });
+  const f = t.input.poll();
+  assert.deepEqual([...f.pressed], ['dig']);
+  assert.equal(f.attackHeld, false, 'a pickaxe is not a sword: nothing is held');
+  assert.equal(f.moveX + f.moveY + f.turn, 0, 'and it moves nothing');
+  // Still down, polled again, auto-repeating: a pickaxe is single-use, so this must stay empty.
+  t.keyDown('KeyR', { repeat: true });
+  assert.equal(t.input.poll().pressed.size, 0, 'an auto-repeat is not a second dig');
+  t.keyUp('KeyR');
+  assert.equal(t.input.poll().pressed.size, 0);
+  t.keyDown('KeyR');
+  assert.ok(t.input.poll().pressed.has('dig'), 'a fresh press digs again');
+  t.input.destroy();
+});
+
+test("dig: a squeezed left trigger fires 'dig' once, however long it is held", () => {
+  const t = setup({ playing: true });
+  // Adopt the pad with nothing down first: the discovering poll re-baselines without firing.
+  t.env.setGamepads([fakePad({ pressed: [] })]);
+  t.input.poll();
+  t.env.setGamepads([fakePad({ pressed: [6] })]);
+  const f = t.input.poll();
+  assert.deepEqual([...f.pressed], ['dig']);
+  assert.equal(f.attackHeld, false, 'LT is not the sword trigger');
+  for (let i = 0; i < 40; i++) {
+    assert.equal(t.input.poll().pressed.size, 0, `held poll ${i}: no repeat, no second pickaxe spent`);
+  }
+  t.env.setGamepads([fakePad({ pressed: [] })]);
+  t.input.poll();
+  t.env.setGamepads([fakePad({ pressed: [6, 7] })]);
+  const g = t.input.poll();
+  assert.ok(g.pressed.has('dig') && g.pressed.has('attack'), 'both triggers at once are two actions');
+  assert.equal(g.attackHeld, true, 'and only the right one holds');
+  t.input.destroy();
+});
+
+test("dig: the touch PICK button reaches InputFrame.pressed as 'dig', once per press", () => {
+  const t = setup({ playing: true });
+  // A real touch is what promotes the device to touch and builds the overlay.
+  t.env.canvas.dispatchEvent(touchEvent('touchstart', [{ id: 1, x: 600, y: 300 }]));
+  t.env.canvas.dispatchEvent(touchEvent('touchend', [{ id: 1, x: 600, y: 300 }]));
+  t.input.poll();
+  const pick = t.env.touchRoot.findByText('PICK');
+  assert.ok(pick, 'the overlay carries a PICK button');
+
+  // updateOverlay is the one path state reaches the deck by: `run.picks` has to survive it.
+  t.input.updateOverlay({ phase: 'playing', mode: 'combat', run: { picks: 0 } });
+  assert.equal(pick.style.display, 'none');
+  t.input.updateOverlay({ phase: 'playing', mode: 'combat', run: { picks: 1 } });
+  assert.equal(pick.style.display, 'flex');
+
+  pick.dispatchEvent({ type: 'touchstart', cancelable: true });
+  const f = t.input.poll();
+  assert.deepEqual([...f.pressed], ['dig']);
+  assert.equal(f.attackHeld, false, "PICK reports its hold as 'dig', which must not swing the sword");
+  assert.equal(t.input.poll().pressed.size, 0, 'a thumb left on PICK digs once');
+  assert.equal(t.input.poll().attackHeld, false);
+  pick.dispatchEvent({ type: 'touchend' });
+  assert.equal(t.input.poll().pressed.size, 0, 'and nothing fires on release');
   t.input.destroy();
 });

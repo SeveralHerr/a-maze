@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createTouchOverlay, DECK, SYS_ROW_MAX_W } from './touch-overlay.js';
+import { createTouchOverlay, DECK, SYS_ROW_MAX_W, PRIMARY_ROW_MAX_W } from './touch-overlay.js';
 import { STICK_ZONE_FRACTION } from './input.js';
 import { createFakeEnv } from './fake-dom.test-util.mjs';
 
@@ -43,6 +43,58 @@ function measureSysRow(m) {
   }
   return w;
 }
+
+/**
+ * Width of the mounted PRIMARY row as it is currently displayed: the buttons whose `display` is not
+ * `none`, plus the row's own gap between them. Measured, not recomputed from `DECK` — and it
+ * refuses to measure a button whose width is not FIXED, because a clearance that rests on a
+ * `min-width` is a promise about the device's substitute font, not about this layout.
+ * @param {{primary:any}} m
+ * @returns {{width:number, shown:string[]}} CSS px, and the labels that were counted
+ */
+function measurePrimaryRow(m) {
+  const gap = px(m.primary, /(?:^|;)gap:(\d+)px/, "the primary row's gap");
+  /** @type {any[]} */
+  const buttons = m.primary.childNodes;
+  /** @type {string[]} */
+  const shown = [];
+  let width = 0;
+  for (let i = 0; i < buttons.length; i++) {
+    const b = buttons[i];
+    // `style.display` is what `update()` writes; the birth value lives in cssText.
+    const display = b.style.display !== undefined && b.style.display !== '' ? b.style.display : 'flex';
+    if (display === 'none') continue;
+    const w = px(b, /(?:^|;)width:(\d+)px/, `primary-row button "${b.textContent}"`);
+    const minW = px(b, /(?:^|;)min-width:(\d+)px/, `the min-width of "${b.textContent}"`);
+    assert.equal(minW, w, `"${b.textContent}": min-width may not exceed the fixed width`);
+    assert.match(b.style.cssText, /flex:0 0 auto/, `"${b.textContent}" neither grows nor shrinks`);
+    assert.match(b.style.cssText, /box-sizing:border-box/, `"${b.textContent}": the border is inside the width`);
+    if (shown.length > 0) width += gap;
+    width += w;
+    shown.push(b.textContent);
+  }
+  return { width, shown };
+}
+
+/**
+ * The viewports the deck's clearances are promised at: [label, CSS px wide, safe-area-inset-right].
+ * One list for both rows, so a device added for one is a device checked for the other.
+ * @type {[string, number, number][]}
+ */
+const PHONE_VIEWPORTS = [
+  ['the narrowest promised width', DECK.MIN_SAFE_WIDTH, 0],
+  ['portrait 375px (iPhone SE)', 375, 0],
+  ['portrait 390px (iPhone 14)', 390, 0],
+  ['portrait 412px (Pixel)', 412, 0],
+  ['landscape 844px', 844, 0],
+  // A notched phone on its side puts the cutout on one edge, and the deck's padding carries an
+  // `env(safe-area-inset-right)` term precisely for it. Without a case here the clearance was
+  // proven only for a device with NO right inset — i.e. not for the iPhone the deck was designed
+  // on. 44px is what iOS reports beside the sensor housing. Portrait stays at 0 deliberately: a
+  // notched phone's right inset is a landscape phenomenon.
+  ['landscape 844px, notch on the right (44px inset)', 844, 44],
+  ['landscape 736px, notch on the right (44px inset)', 736, 44],
+];
 
 /**
  * The deck's right padding as a browser would resolve it, for a given `safe-area-inset-right`.
@@ -109,7 +161,7 @@ test('the buttons are exposed to assistive tech; only the stick decoration is hi
   ])) {
     assert.equal(node.attributes['aria-hidden'], 'true', `${label} is decoration`);
   }
-  for (const label of ['PAUSE', 'MAP', 'CHALK', 'ATTACK', 'AUTO']) {
+  for (const label of ['PAUSE', 'MAP', 'CHALK', 'ATTACK', 'AUTO', 'PICK']) {
     const btn = m.layer.findByText(label);
     assert.ok(btn, `${label} exists`);
     assert.equal(btn.attributes['aria-hidden'], undefined, `${label} is not hidden`);
@@ -414,20 +466,8 @@ test('the system row clears the virtual stick zone on a phone, both orientations
   const rowWidth = measureSysRow(m);
   assert.equal(rowWidth, SYS_ROW_MAX_W, 'the mounted row is as wide as SYS_ROW_MAX_W claims');
 
-  for (const [label, width, safeRight] of /** @type {[string, number, number][]} */ ([
-    ['the narrowest promised width', DECK.MIN_SAFE_WIDTH, 0],
-    ['portrait 375px (iPhone SE)', 375, 0],
-    ['portrait 390px (iPhone 14)', 390, 0],
-    ['portrait 412px (Pixel)', 412, 0],
-    ['landscape 844px', 844, 0],
-    // A notched phone on its side puts the cutout on one edge, and the deck's padding carries an
-    // `env(safe-area-inset-right)` term precisely for it. Without a case here the clearance was
-    // proven only for a device with NO right inset — i.e. not for the iPhone the deck was designed
-    // on. 44px is what iOS reports beside the sensor housing. Portrait stays at 0 deliberately: a
-    // notched phone's right inset is a landscape phenomenon.
-    ['landscape 844px, notch on the right (44px inset)', 844, 44],
-    ['landscape 736px, notch on the right (44px inset)', 736, 44],
-  ])) {
+  assert.ok(PHONE_VIEWPORTS.length >= 7, 'a floor: the loop below is not vacuous');
+  for (const [label, width, safeRight] of PHONE_VIEWPORTS) {
     const rowLeft = width - measureDeckRightPad(m, safeRight) - rowWidth;
     const zoneEnd = width * STICK_ZONE_FRACTION;
     assert.ok(
@@ -521,8 +561,8 @@ test('the AUTO button fires the auto action, is lit while Auto Explore is on, an
   // AUTO is Classic Descent's primary button and lives in the big bottom-right slot, not in the
   // system row: it and ATTACK are never both on screen, so they share the one target a thumb rests
   // on (§4.12). Either way it cannot shift MAP or PAUSE — it is not in their row at all.
-  const auto = m.primary.childNodes[0];
-  assert.equal(auto.textContent, 'AUTO');
+  const auto = m.layer.findByText('AUTO');
+  assert.ok(m.primary.childNodes.indexOf(auto) !== -1, 'AUTO lives in the primary row');
   const mapBtn = m.layer.findByText('MAP');
   const mapCss = mapBtn.style.cssText;
 
@@ -544,5 +584,157 @@ test('the AUTO button fires the auto action, is lit while Auto Explore is on, an
   m.overlay.update({ phase: 'playing', settings: { autoExplore: false } });
   assert.ok(!auto.style.outline, 'unlit again when switched off');
   assert.equal(mapBtn.style.cssText, mapCss, 'MAP untouched throughout');
+  m.overlay.destroy();
+});
+
+// ─── The pickaxe (Deep wave, ARCHITECTURE.md §4.13) ──────────────────────────────────────────────
+
+/** A New Descent state carrying `picks` pickaxes. */
+const withPicks = (/** @type {number} */ picks, mode = 'combat') => ({
+  phase: 'playing',
+  mode,
+  run: { mapFound: true, chalk: 0, picks },
+  perks: { chalk: 0 },
+});
+
+test('the PICK button exists only in combat while a pickaxe is carried, and never moves ATTACK (§4.13)', () => {
+  const m = mount();
+  // Leftmost in the right-aligned primary row: picking one up mid-fight grows the row leftwards and
+  // leaves ATTACK exactly where the thumb already is — the CHALK rule, one row down.
+  assert.deepEqual(
+    m.primary.childNodes.map((/** @type {any} */ n) => n.textContent),
+    ['PICK', 'AUTO', 'ATTACK'],
+  );
+  const pick = m.primary.childNodes[0];
+  const attack = m.layer.findByText('ATTACK');
+  const attackCss = attack.style.cssText;
+  assert.equal(pick.style.display, 'none', 'hidden at birth: no state has said a pickaxe is carried');
+
+  m.overlay.update(withPicks(0));
+  assert.equal(pick.style.display, 'none', 'combat, but nothing to swing');
+  m.overlay.update(withPicks(1));
+  assert.equal(pick.style.display, 'flex', 'shown, and still centring its label');
+  m.overlay.update(withPicks(3));
+  assert.equal(pick.style.display, 'flex', 'a second pickaxe changes nothing');
+  pick.style.display = 'SENTINEL';
+  m.overlay.update(withPicks(2));
+  assert.equal(pick.style.display, 'SENTINEL', 'written only on a change');
+  m.overlay.update(withPicks(0));
+  assert.equal(pick.style.display, 'none', 'gone the moment the last one is spent');
+
+  // Classic Descent has no pickaxes; a stale count must not put a dig button beside AUTO.
+  m.overlay.update(withPicks(2, 'classic'));
+  assert.equal(pick.style.display, 'none', 'never in classic');
+  m.overlay.update(withPicks(2));
+  assert.equal(pick.style.display, 'flex');
+  // Every subset of the state degrades to "no button", never to a throw or a stuck one.
+  for (const partial of [{ phase: 'playing', mode: 'combat' }, { phase: 'playing', mode: 'combat', run: {} }, null, undefined]) {
+    m.overlay.update(withPicks(1));
+    m.overlay.update(/** @type {any} */ (partial));
+    assert.equal(pick.style.display, 'none', `hidden for ${JSON.stringify(partial)}`);
+  }
+
+  assert.equal(attack.style.cssText, attackCss, 'ATTACK untouched throughout');
+  // The system row keeps exactly its three buttons: PICK is not in it.
+  assert.deepEqual(
+    m.bar.childNodes.map((/** @type {any} */ n) => n.textContent),
+    ['CHALK', 'MAP', 'PAUSE'],
+  );
+  m.overlay.destroy();
+});
+
+test('PICK is an ordinary system-size TAP: one press, one dig — it spends a single-use pickaxe (§4.13)', () => {
+  /** @type {[string, boolean][]} */
+  const holds = [];
+  const env = createFakeEnv();
+  /** @type {string[]} */
+  const fired = [];
+  const overlay = createTouchOverlay(env.touchRoot, {
+    document: env.document,
+    onAction: (a) => fired.push(a),
+    onHold: (a, down) => holds.push([a, down]),
+  });
+  const layer = /** @type {any} */ (overlay.element);
+  const pick = layer.findByText('PICK');
+  const pause = layer.findByText('PAUSE');
+  overlay.update(withPicks(1));
+
+  // Ordinary size and skin: it is PAUSE's twin, not a second primary button.
+  for (const prop of ['width', 'height', 'min-width', 'min-height', 'border', 'font']) {
+    const re = new RegExp('(?:^|;)' + prop + ':([^;]+)');
+    const a = re.exec(pick.style.cssText);
+    const b = re.exec(pause.style.cssText);
+    assert.ok(a && b, `both declare ${prop}`);
+    assert.equal(a[1], b[1], `PICK's ${prop} is a system button's`);
+  }
+  assert.match(pick.style.cssText, new RegExp('(?:^|;)width:' + DECK.SYS_MIN_W + 'px'));
+  assert.match(pick.style.cssText, new RegExp('(?:^|;)height:' + DECK.SYS_MIN_H + 'px'));
+
+  pick.dispatchEvent({ type: 'touchstart', cancelable: true });
+  pick.dispatchEvent({ type: 'touchstart', cancelable: true });
+  assert.deepEqual(fired, ['dig'], 'a second touchstart without a release is not a second dig');
+  pick.dispatchEvent({ type: 'touchend' });
+  assert.deepEqual(fired, ['dig'], 'and nothing fires on release');
+  pick.dispatchEvent({ type: 'touchstart', cancelable: true });
+  pick.dispatchEvent({ type: 'touchend' });
+  assert.deepEqual(fired, ['dig', 'dig'], 'a fresh press digs again');
+  // It reports its hold like every button, as 'dig' — which input.js must NOT treat as a held sword.
+  assert.deepEqual(holds.map((h) => h[0]), ['dig', 'dig', 'dig', 'dig']);
+  overlay.destroy();
+});
+
+test('the primary row with PICK showing clears the virtual stick zone, down to a 320px phone (§4.13)', () => {
+  // Same subtraction as the system row's, one row down: right-aligned, so the row's left edge is
+  // `width - rightPad - rowWidth`, and it must not reach into the left STICK_ZONE_FRACTION that
+  // `input.js` hands to the walking thumb. The stakes are higher here than for PAUSE: a walking
+  // thumb that lands on PICK does not open a menu, it SPENDS the run's only pickaxe.
+  const m = mount();
+
+  // The measurement has to see the thing it is about. Without a pickaxe the row is one button
+  // wide; with one it is PICK + gap + ATTACK. If `measurePrimaryRow` could not tell the two apart
+  // the loop below would be proving the clearance of a row with no PICK in it.
+  m.overlay.update(withPicks(0));
+  assert.deepEqual(measurePrimaryRow(m), { width: DECK.PRIMARY_W, shown: ['ATTACK'] });
+  m.overlay.update(withPicks(1));
+  const row = measurePrimaryRow(m);
+  assert.deepEqual(row.shown, ['PICK', 'ATTACK'], 'PICK is LEFT of ATTACK, and AUTO is not in the way');
+  assert.equal(row.width, PRIMARY_ROW_MAX_W, 'the mounted row is as wide as PRIMARY_ROW_MAX_W claims');
+  assert.equal(row.width, DECK.SYS_MIN_W + DECK.PICK_GAP + DECK.PRIMARY_W, 'every term a fixed size');
+
+  // Both rows share the deck's right padding because they share the deck: a column, right-aligned.
+  assert.match(m.deck.style.cssText, /align-items:flex-end/);
+  assert.equal(m.primary.parentNode, m.deck);
+
+  /** @type {[string, number, number][]} */
+  const cases = [
+    // Below MIN_SAFE_WIDTH on purpose. The system row at its widest (CHALK owned) grazes the zone
+    // under 360px and DECK says so; the primary row is narrower and does NOT get that excuse,
+    // because what it would hand a walking thumb is the pickaxe. It clears with 0px to spare —
+    // which is why PICK_GAP is 10 and not 12.
+    ['portrait 320px (iPhone SE 1st gen / small Android)', 320, 0],
+    ...PHONE_VIEWPORTS,
+  ];
+  assert.ok(cases.length >= 8, 'a floor: the loop below is not vacuous');
+  for (const [label, width, safeRight] of cases) {
+    const rowLeft = width - measureDeckRightPad(m, safeRight) - row.width;
+    const zoneEnd = width * STICK_ZONE_FRACTION;
+    assert.ok(rowLeft >= zoneEnd, `${label}: PICK starts at ${rowLeft}px, stick zone ends at ${zoneEnd}px`);
+  }
+
+  // Carrying a pickaxe never pushes the deck further left than owning Chalk already does.
+  assert.ok(PRIMARY_ROW_MAX_W <= SYS_ROW_MAX_W, `${PRIMARY_ROW_MAX_W} <= ${SYS_ROW_MAX_W}`);
+  m.overlay.destroy();
+});
+
+test('PICK keeps its distance: bottom-aligned beside ATTACK, a full target away from the system row (§4.13)', () => {
+  const m = mount();
+  // `align-items:flex-end` parks the 44px PICK on the bottom edge of the 92px row, so the dead space
+  // above it is ROW_GAP plus the height difference. A thumb sliding off MAP must not land on PICK.
+  assert.match(m.primary.style.cssText, /align-items:flex-end/);
+  const clearAbove = DECK.ROW_GAP + (DECK.PRIMARY_H - DECK.SYS_MIN_H);
+  assert.ok(clearAbove >= 44, `${clearAbove}px of nothing above PICK — at least one whole touch target`);
+  // And it is further from ATTACK than system buttons are from each other: the neighbour is the
+  // most-pressed control in the game, and a miss to the left of it must hit nothing.
+  assert.ok(DECK.PICK_GAP > DECK.BTN_GAP, `${DECK.PICK_GAP} > ${DECK.BTN_GAP}`);
   m.overlay.destroy();
 });

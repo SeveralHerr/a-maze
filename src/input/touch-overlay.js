@@ -1,7 +1,8 @@
 // @ts-check
 /**
  * @file On-screen touch controls: the virtual stick's visuals plus the bottom-right thumb deck —
- * the mode's primary button (ATTACK or AUTO) with a system row of CHALK / MAP / PAUSE above it.
+ * the mode's primary button (ATTACK or AUTO) with a system row of CHALK / MAP / PAUSE above it, and
+ * a PICK button left of ATTACK while a pickaxe is carried (Deep wave, ARCHITECTURE.md §4.13).
  *
  * Styling is CSS-in-JS (inline `cssText`) on purpose. `styles.css` is integrator territory, and a
  * control layer that ships its own look cannot be broken by an unrelated stylesheet edit; it also
@@ -12,7 +13,7 @@
  *
  * Responsibilities kept *out* of here: no touch tracking (that is `input.js`, which owns the
  * gesture state for all devices), no game state (the overlay only reads `state.phase`, `settings.mapMode`,
- * `run.mapFound`, `run.chalk` and `perks.chalk`), no
+ * `run.mapFound`, `run.chalk`, `run.picks` and `perks.chalk`), no
  * per-frame work (`update()` early-returns unless the phase changed, and the stick is only
  * repainted when `input.js` reports a new thumb position).
  *
@@ -23,7 +24,7 @@
 
 /**
  * @typedef {{phase?: string, mode?: string, settings?: {mapMode?: string, autoExplore?: boolean},
- *   run?: {mapFound?: boolean, chalk?: number}, perks?: {chalk?: number},
+ *   run?: {mapFound?: boolean, chalk?: number, picks?: number}, perks?: {chalk?: number},
  *   attack?: {st?: number}}} TouchOverlayState
  *   Everything `update()` actually reads, and nothing it does not — the shape a caller has to
  *   satisfy, stated as a type instead of as prose underneath one. It is deliberately a slice of
@@ -41,7 +42,10 @@
  *   and the MAP button is dimmed (opacity only). The CHALK button exists only once the Chalk unlock
  *   is owned (`perks.chalk > 0`, ARCHITECTURE.md §4.9) and dims at zero charges. The ATTACK button
  *   is ringed while `state.attack.st !== 0`, so it doubles as the sword's cooldown readout exactly
- *   as the HUD's desktop plaque does (§4.12). Safe to call every frame: a few compares.
+ *   as the HUD's desktop plaque does (§4.12). The PICK button exists only while
+ *   `mode === 'combat' && run.picks > 0` (§4.13) — hidden, not dimmed, at zero: unlike chalk there
+ *   is no unlock to advertise, and a dead button beside ATTACK is a target for nothing. Safe to
+ *   call every frame: a few compares.
  * @property {(active: boolean, originX: number, originY: number, knobX: number, knobY: number) => void} setStick
  *   Move/show/hide the virtual stick. Coordinates are **CSS pixels in viewport space** (i.e. raw
  *   `Touch.clientX/clientY`), matching what `input.js` already tracks.
@@ -107,6 +111,15 @@ export const DECK = Object.freeze({
   /** Between system buttons. */
   BTN_GAP: 6,
   /**
+   * Between PICK and the primary button (§4.13). Wider than `BTN_GAP` because the neighbour is
+   * ATTACK, the button pressed more than every other control combined, and PICK **spends a
+   * single-use pickaxe**: a thumb that lands a few pixels left of ATTACK mid-fight must hit nothing.
+   * It is also as wide as the layout can afford — at a 320 px viewport the primary row's left edge
+   * (`PRIMARY_ROW_MAX_W` + `INSET`) lands exactly on the end of the stick zone, and the clearance
+   * test pins that, so widening this is a decision about 320 px phones rather than a free tweak.
+   */
+  PICK_GAP: 10,
+  /**
    * Narrowest viewport the stick-zone clearance is promised at, in CSS px. 360 is the smallest
    * Android still in meaningful use and comfortably under the iPhone SE's 375; below it the row
    * grazes the zone, which is a bottom-right button near a bottom-left thumb — worth knowing, not
@@ -120,6 +133,17 @@ export const DECK = Object.freeze({
  * far left it reaches — the number the stick-zone check in the tests is about.
  */
 export const SYS_ROW_MAX_W = DECK.SYS_MIN_W * 3 + DECK.BTN_GAP * 2;
+
+/**
+ * Widest the primary row ever gets: PICK + the gap + the big button (§4.13). PICK is an ordinary
+ * system-size button, so every term is a FIXED size. Right-aligned like the system row, so this is
+ * how far left the row reaches while a pickaxe is carried — and it is narrower than the system row
+ * at ITS widest (180 vs 186), so carrying a pickaxe never pushes the deck further left than owning
+ * Chalk already does. PICK sits side by side with ATTACK rather than stacked above it because side
+ * by side already clears the stick zone down to a 320 px viewport — `touch-overlay.test.mjs` does
+ * the subtraction, off the mounted nodes.
+ */
+export const PRIMARY_ROW_MAX_W = DECK.SYS_MIN_W + DECK.PICK_GAP + DECK.PRIMARY_W;
 
 /** MAP button opacity while the level's map scroll has not been found (§4.8). Dim, not gone. */
 const MAP_LOCKED_OPACITY = '0.4';
@@ -148,7 +172,8 @@ const AUTO_OFF_OPACITY = '0.7';
  *
  * @param {HTMLElement|null|undefined} root  container to append into; `#touch` in `index.html`
  * @param {Object} [opts]
- * @param {(action: InputAction) => void} [opts.onAction]  called on press with `'pause'`/`'map'`/`'chalk'`
+ * @param {(action: InputAction) => void} [opts.onAction]  called on press with the button's action:
+ *   `'pause'`/`'map'`/`'chalk'`/`'auto'`/`'attack'`/`'dig'`
  * @param {(action: InputAction, held: boolean) => void} [opts.onHold]  called on press AND release,
  *   so a consumer can treat a button as held rather than tapped (the sword, §4.11)
  * @param {Document} [opts.document]  injectable document (Node tests pass a fake)
@@ -292,7 +317,15 @@ export function createTouchOverlay(root, opts) {
   deck.className = 'amaze-touch-deck';
 
   const bar = el('div', `display:flex;gap:${DECK.BTN_GAP}px;pointer-events:none;`);
-  const primaryRow = el('div', 'display:flex;pointer-events:none;');
+  // `align-items:flex-end` parks PICK (44 px tall) on the BOTTOM edge beside ATTACK (92 px), which
+  // puts `ROW_GAP + 48` px of nothing between it and the system row above: PICK spends a pickaxe,
+  // so it is kept as far from every other target as the row allows. The gap only ever separates
+  // PICK from the primary button — AUTO and ATTACK are never both displayed, and a
+  // `display:none` flex item takes no gap.
+  const primaryRow = el(
+    'div',
+    `display:flex;align-items:flex-end;gap:${DECK.PICK_GAP}px;pointer-events:none;`,
+  );
 
   /**
    * A shown button's `display`. **Not** the empty string: every button centres its label with
@@ -444,6 +477,13 @@ export function createTouchOverlay(root, opts) {
   autoBtn.style.opacity = AUTO_OFF_OPACITY;
   const attackBtn = makeButton('ATTACK', 'attack', true);
   attackBtn.style.display = 'none';
+  // The pickaxe (Deep wave, §4.13). An ordinary system-size TAP button — one press, one `'dig'`
+  // edge, exactly like CHALK: it spends something, so holding it must not repeat. Appended FIRST
+  // so it appears on the LEFT of the right-aligned row: picking one up mid-fight grows the row
+  // leftwards and ATTACK stays exactly where the thumb already is (the CHALK rule, kept).
+  const pickBtn = makeButton('PICK', 'dig');
+  pickBtn.style.display = 'none';
+  primaryRow.appendChild(pickBtn);
   primaryRow.appendChild(autoBtn);
   primaryRow.appendChild(attackBtn);
 
@@ -470,6 +510,7 @@ export function createTouchOverlay(root, opts) {
   let autoLit = false; // last AUTO lit state written
   let combatShown = false; // last ATTACK visibility (and AUTO hiding) written
   let attackLit = false; // last ATTACK swing-lit state written
+  let pickShown = false; // last PICK visibility written
   let stickShown = false;
   let ringX = NaN;
   let ringY = NaN;
@@ -540,6 +581,15 @@ export function createTouchOverlay(root, opts) {
         combatShown = combat;
         attackBtn.style.display = combat ? SHOWN : 'none';
         autoBtn.style.display = combat ? 'none' : SHOWN;
+      }
+
+      // The pickaxe (§4.13): PICK exists only while one is carried, and only in the mode that has
+      // them. `> 0` is false for `undefined`, so a state without the field (classic, an older save)
+      // simply has no button. One DOM write per change, never per frame.
+      const hasPick = combat && !!run && run.picks > 0;
+      if (hasPick !== pickShown) {
+        pickShown = hasPick;
+        pickBtn.style.display = hasPick ? SHOWN : 'none';
       }
 
       // The swing's own readout. The HUD's desktop plaque already lights while the blade is
