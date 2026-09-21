@@ -205,6 +205,31 @@ test('gorger: unwatched, it hunts another creature, kills it for nothing, and fe
   assert.equal(g.st, ST_IDLE, 'then it moves on');
 });
 
+test('gorger: a feeding one can be WATCHED — it only notices the player up close', () => {
+  const s = run('combat', 3);
+  clearFloor(s);
+  const c = corridor(s, 8);
+  const at = (/** @type {number} */ k) => [c.x + 0.5 + DIR_DX[c.d] * k, c.y + 0.5 + DIR_DY[c.d] * k];
+  const g = summon(s, 0, 'gorger', at(7)[0], at(7)[1]);
+  g.st = ST_FEED;
+  // In plain sight down a straight corridor, 7 tiles off: an idle creature would wake at 16.
+  place(s, at(0)[0], at(0)[1], Math.atan2(DIR_DY[c.d], DIR_DX[c.d]));
+  tick(s, 30);
+  assert.equal(g.awake, false, 'seven tiles away, in full view, it keeps eating');
+  assert.equal(g.st, ST_FEED);
+  assert.ok(s.derived.dread > 0, 'but the player can hear it');
+  // An idle gorger at the same range notices at once — the distraction is the meal, not the kind.
+  const idle = summon(s, 1, 'gorger', at(6)[0], at(6)[1]);
+  tick(s, 2);
+  assert.equal(idle.awake, true);
+  idle.st = ST_DEAD;
+  idle.hp = 0;
+  // Walk in: inside BUSY_WAKE_TILES it looks up.
+  place(s, at(7 - (DEEP.BUSY_WAKE_TILES - 1))[0], at(7 - (DEEP.BUSY_WAKE_TILES - 1))[1], Math.atan2(DIR_DY[c.d], DIR_DX[c.d]));
+  tick(s, 2);
+  assert.equal(g.awake, true, 'close enough, and the meal is forgotten');
+});
+
 test('dread: rises with the nearest LIVING gorger whether or not it is awake, and is 0 without one', () => {
   const s = run('combat', 3);
   clearFloor(s);

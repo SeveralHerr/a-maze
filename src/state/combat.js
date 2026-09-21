@@ -565,6 +565,7 @@ export function stepCombat(state) {
   const wake2 = COMBAT.WAKE_TILES * COMBAT.WAKE_TILES;
   const lose2 = COMBAT.LOSE_TILES * COMBAT.LOSE_TILES;
   const active2 = DEEP.ACTIVE_TILES * DEEP.ACTIVE_TILES;
+  const busy2 = DEEP.BUSY_WAKE_TILES * DEEP.BUSY_WAKE_TILES;
   let awakeN = 0;
 
   for (let i = 0; i < list.length; i++) {
@@ -607,7 +608,9 @@ export function stepCombat(state) {
     // A sleeping enemy costs exactly this much: one compare. That is what makes a 40-enemy floor
     // free until the player is actually among them.
     if (!e.awake) {
-      if (d2 > wake2 || !seesPoint(maze, e.x, e.y, p.x, p.y)) {
+      // A Gorger with its mind on a meal only notices the player up close (`BUSY_WAKE_TILES`).
+      const notice2 = e.kind === 'gorger' && (e.st === ST_FEED || e.prey >= 0) ? busy2 : wake2;
+      if (d2 > notice2 || !seesPoint(maze, e.x, e.y, p.x, p.y)) {
         e.t += dt;
         // A Gorger nobody has noticed is not idle: it is hunting the floor's other creatures
         // (§4.13). Only near enough to the player to be witnessed — past that it costs this compare.

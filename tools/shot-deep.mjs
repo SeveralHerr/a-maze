@@ -100,7 +100,9 @@ function installStage() {
     /** Make the run safe to photograph: full tank, full health, no wounds pending. */
     steady() {
       const s = S.st();
-      s.run.fuel = s.run.fuelMax;
+      // Topped up only when it matters: the HUD pops a "+0:01" over the middle of the view for any
+      // rise in fuel, and the first set of shots all had one across the subject.
+      if (s.run.fuel < s.run.fuelMax * 0.5) s.run.fuel = s.run.fuelMax;
       s.run.hp = s.run.hpMax;
       s.run.iframes = 0;
       s.run.torchStolen = false;
@@ -171,11 +173,17 @@ const want = (name) => !WANT || WANT.has(name);
  * @param {string} feature which of the seven this is evidence for
  * @param {() => any} stage runs in the page; returns the subject check `{ok, ...detail}`
  * @param {number} [settleMs]
+ * @param {() => any} [after] runs in the page once the frame has settled; merged into the check
+ *   (an `ok:false` from it fails the shot) — for values the sim only computes on its next step
  */
-async function shot(page, name, feature, stage, settleMs = 450) {
+async function shot(page, name, feature, stage, settleMs = 450, after) {
   if (!want(name)) return;
-  const staged = await page.evaluate(stage);
+  let staged = await page.evaluate(stage);
   await sleep(settleMs);
+  if (after) {
+    const late = await page.evaluate(after);
+    staged = { ...staged, ...late, ok: !!(staged && staged.ok) && late.ok !== false };
+  }
   const file = path.join(OUT, name + '.png');
   await page.screenshot({ path: file });
   const ok = !!(staged && staged.ok);
@@ -243,12 +251,18 @@ try {
     const c = S.corridor(6);
     const a = Math.atan2(S.DY[c.d], S.DX[c.d]);
     S.place(c.x + 0.5, c.y + 0.5, a);
-    const g = S.summon(0, 'gorger', c.x + 0.5 + S.DX[c.d] * 3.2, c.y + 0.5 + S.DY[c.d] * 3.2, 9999, { st: 8, angle: a + Math.PI });
-    S.summon(1, 'crawler', c.x + 0.5 + S.DX[c.d] * 2.5, c.y + 0.5 + S.DY[c.d] * 2.5, 1, { st: 6, hp: 0, t: 99 });
-    // Asleep and feeding: it must not have noticed the camera, or this is a shot of a chase.
-    g.cool = 99;
-    return { ...S.inView(g.x, g.y, 4), feeding: g.st === 8, dread: +window.__game.state().derived.dread.toFixed(2) };
-  }, 250);
+    // Just outside `DEEP.BUSY_WAKE_TILES` (5): a feeding Gorger lets itself be watched from there.
+    const g = S.summon(0, 'gorger', c.x + 0.5 + S.DX[c.d] * 5.4, c.y + 0.5 + S.DY[c.d] * 5.4, 9999, { st: 8, angle: a + Math.PI });
+    S.summon(1, 'crawler', c.x + 0.5 + S.DX[c.d] * 4.6, c.y + 0.5 + S.DY[c.d] * 4.6, 1, { st: 6, hp: 0, t: 99 });
+    // …and a body much nearer, the one that first makes the player think they have been here.
+    S.summon(2, 'crawler', c.x + 0.5 + S.DX[c.d] * 1.8, c.y + 0.5 + S.DY[c.d] * 1.8, 1, { st: 6, hp: 0, t: 99 });
+    return { ...S.inView(g.x, g.y, 6) };
+  }, 250, () => {
+    const s = window.__game.state();
+    const g = s.enemies[0];
+    // Still feeding and still unaware a quarter of a second later, and the dread is up.
+    return { ok: g.st === 8 && g.awake === false && s.derived.dread > 0.5, feeding: g.st === 8, dread: +s.derived.dread.toFixed(2) };
+  });
 
   // 3 ── The Gorger awake, rearing to strike, with the dread vignette pulled in.
   await shot(page, 'gorger-strike', '3 gorger + dread', () => {
@@ -358,23 +372,24 @@ try {
       const s = window.__game.state();
       const { tiles, width } = s.levelData.maze;
       const rooms = new Set(s.levelData.deep.rooms);
+      // The seal with the longest straight approach: from half a tile away a wall is a third of
+      // its texture, and the cracks are what the shot is of.
+      let best = null;
       for (const seal of s.levelData.deep.seals) {
         if (tiles[seal] !== 2) continue;
         const sx = seal % width;
         const sy = (seal - sx) / width;
         for (let d = 0; d < 4; d++) {
-          const ox = sx + S.DX[d];
-          const oy = sy + S.DY[d];
-          if (tiles[oy * width + ox] !== 0 || rooms.has(oy * width + ox)) continue;
-          // One more tile back if the corridor allows, so the whole cracked face is in frame.
-          const bx = ox + S.DX[d];
-          const by = oy + S.DY[d];
-          const room = tiles[by * width + bx] === 0;
-          S.place(ox + 0.5 + (room ? S.DX[d] * 0.45 : 0), oy + 0.5 + (room ? S.DY[d] * 0.45 : 0), Math.atan2(-S.DY[d], -S.DX[d]));
-          return seal;
+          if (tiles[(sy + S.DY[d]) * width + sx + S.DX[d]] !== 0 || rooms.has((sy + S.DY[d]) * width + sx + S.DX[d])) continue;
+          let n = 0;
+          while (n < 4 && tiles[(sy + S.DY[d] * (n + 1)) * width + sx + S.DX[d] * (n + 1)] === 0) n++;
+          if (best === null || n > best.n) best = { seal, sx, sy, d, n };
         }
       }
-      return -1;
+      if (best === null) return -1;
+      const back = Math.min(best.n - 0.5, 1.35) + 0.5; // distance from the seal's centre
+      S.place(best.sx + 0.5 + S.DX[best.d] * back, best.sy + 0.5 + S.DY[best.d] * back, Math.atan2(-S.DY[best.d], -S.DX[best.d]));
+      return best.seal;
     });
   }
   await shot(page, 'secret-cracked', '7 secret chamber', () => {
@@ -409,7 +424,8 @@ try {
       const s = window.__game.state();
       const w = s.levelData.maze.width;
       const rooms = new Set(s.levelData.deep.rooms);
-      const loot = s.levelData.items.filter((i) => !i.taken && rooms.has(Math.floor(i.y) * w + Math.floor(i.x)));
+      const p = s.player;
+      const loot = s.levelData.items.filter((i) => !i.taken && rooms.has(Math.floor(i.y) * w + Math.floor(i.x)) && Math.hypot(i.x - p.x, i.y - p.y) < 8);
       const look = window.__stage.lookingAt(6);
       return { ok: s.breaks.length > 0 && look.d > 1.2 && loot.length > 0, broken: s.breaks.length, lootOnFloor: loot.map((i) => i.kind), openAhead: look.d };
     }, 1200);

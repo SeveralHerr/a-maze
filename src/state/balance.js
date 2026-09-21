@@ -1741,6 +1741,17 @@ export const DEEP = Object.freeze({
   FEED_SECONDS: 5,
   /** Hunting pace, as a fraction of its chase speed: it ambles toward food, it does not charge. */
   HUNT_SPEED: 0.85,
+  /**
+   * How close the player has to come before a Gorger that is busy — stalking prey or feeding —
+   * notices them, instead of `COMBAT.WAKE_TILES` (16).
+   *
+   * Without this nobody could ever WATCH one feed: creatures notice by line of sight alone, so the
+   * moment the player rounded the corner the meal was dropped and the scene was a chase. Found by
+   * `tools/shot-deep.mjs`, whose "gorger feeding" shot refused to be taken. Five tiles is inside
+   * the torch's reach, so the player sees it hunched over a body before it sees them — and gets to
+   * decide whether to back away.
+   */
+  BUSY_WAKE_TILES: 5,
 
   // ── The Pilferer ────────────────────────────────────────────────────────────────────────────
   THIEF: Object.freeze({

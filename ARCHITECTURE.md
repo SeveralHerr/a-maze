@@ -1641,12 +1641,18 @@ torches, deep, seed) → DeepFeatures` runs after `populateLevel`, on its own `f
 
 - **Secret chambers.** A candidate is a dead-end branch: walk from a leaf tile to the first junction;
   the *last gap tile before the junction* is the **seal**, everything behind it is the **room**
-  (1–`MAX_ROOM_CELLS` cells). Rejected when the room or seal touches the solution path, the start,
-  the exit, any existing item (so **no chain flask and no map scroll is ever sealed in** — the §1
-  guarantee is untouched by construction, and `deep.test.mjs` re-walks `walkRefuelChain` to prove
-  it), a sconce facing the seal, or `DEEP_CLEAR_TILES` of the start. The seal becomes
-  `TILE.CRACKED`; the room receives **one oil flask, 2–3 gems, and a pickaxe in the first chamber
-  of the floor** (35 % in the others). `rooms` is every room floor tile, flattened.
+  (`MIN_ROOM_CELLS`–`MAX_ROOM_CELLS` cells). The clean run ends at the solution path, the start,
+  the exit, another chamber, or **a flask or the map scroll** (so **no chain flask and no scroll is
+  ever sealed in** — the §1 guarantee is untouched by construction; `deep.test.mjs` and
+  `validate-mazes` both re-walk `walkRefuelChain` to prove it). A **gem may** be sealed in — gems
+  promise nothing and population puts them in dead ends first; refusing them left 36 of 40 first
+  floors with no chamber — and it counts toward the hoard. Also rejected: a sconce facing the seal,
+  or a seal within `DEEP_CLEAR_TILES` of the start. The seal becomes `TILE.CRACKED`; the room
+  receives **one oil flask, 2–3 gems, and a pickaxe in the first chamber of the floor** (35 % in the
+  others). A **second pass takes one-cell alcoves** for whatever is still owed (one tile, one thing:
+  the pickaxe if it gets one, else the flask) — measured over 200 first floors, holding out for two
+  cells left 41 with no chamber at all. `rooms` is every room floor tile, flattened.
+  `validate-mazes` asserts the yield on the tail: from floor 2 on, every floor has a chamber.
 - **Spiked walls.** Rejection-sampled interior wall tiles with at least one floor neighbour, no
   sconce on any face, not within `DEEP_CLEAR_TILES` of the start, never a seal.
 - **Loose pickaxes.** `picks` of them on free dead-end tiles off the route.
@@ -1673,7 +1679,10 @@ population.
   it with the same wall-sliding move, and kills it on contact — `{type:'predation', kind, x, y}`,
   no score, no purse — then `feed`s for `FEED_SECONDS`. O(gorgers × MAX_ENEMIES) on a scan step,
   both constants. `derived.dread` (0..1) is the proximity of the nearest living gorger inside
-  `DEEP.DREAD_TILES`, **awake or not** — that is the point of it.
+  `DEEP.DREAD_TILES`, **awake or not** — that is the point of it. A Gorger that is **busy**
+  (stalking or feeding) only notices the player inside `DEEP.BUSY_WAKE_TILES` (5) rather than
+  `WAKE_TILES` (16): creatures notice by line of sight alone, so without this nobody could ever
+  watch one feed — `tools/shot-deep.mjs` found that when its "gorger feeding" shot refused to be taken.
 - **The Pilferer** wakes and closes like a crawler. Its strike, if it connects while
   `run.torchStolen` is false, sets it, sets `e.carry`, emits `{type:'torchStolen', x, y}` and enters
   `flee`: a **corridor runner** that at each tile centre picks the open neighbour (never the one it
@@ -1689,15 +1698,22 @@ population.
   `{type:'wallBreak', x, y, tx, ty, by:'sword'|'pick', secret:boolean}` (a seal pays
   `DEEP.SECRET_SCORE × level`), `strikeWall(state)` is the sword meeting `CRACKED → CRUMBLING →`
   broken (`{type:'wallHit', x, y}` on the first blow), `digWall(state)` spends `run.picks` on any
-  non-border wall inside `DEEP.DIG_REACH` (`{type:'dig', ok, x, y}`), and `spikedContact(state,
+  non-border wall inside `DEEP.DIG_REACH` (`{type:'dig', ok, why, x, y}` — `why` is `'empty'`,
+  `'reach'` or `'edge'` on a refusal, so the notice can say which), and `spikedContact(state,
   blocked)` answers whether the wall that just stopped the body is `SPIKED`. Spikes hurt through
   the same `hurtPlayer` a creature's blow does — i-frames, shake, hitstop — as
   `{type:'playerHit', kind:'spikes', …}`, so every piece of hurt feedback is inherited.
 - `RunStats` gains `picks` (carried between floors, capped `DEEP.MAX_PICKS`) and `torchStolen`;
   `GameState` gains `breaks:number[]` (this floor's broken tiles — a fresh array per level, like
   `marks`); `Derived` gains `dread`. `InputAction` gains `'dig'`; `ItemKind` gains `'pick'`.
-- **Saved runs:** `mid` gains `breaks:number[]` and `picks`; `foes` keeps corpses. A stolen torch is
-  not persisted — continuing returns it.
+- **Saved runs:** `mid` gains `breaks:number[]`, `totals` gains `picks` (they are carried between
+  floors, so they belong to the run), and `foes` keeps the dead at 0 hp. `mid.hash` is the floor
+  **as built** (`sim.tileHash`, taken by `levelReady` before a wall can fall) — hashing live tiles
+  would name a level no generator will produce again, and every continue after a dig would restart
+  the floor. A stolen torch is not persisted — continuing returns it.
+- **Files:** `combat.js` (pool, spawn, sword, state machine) · `combat-prims.js` (state ids, sight,
+  the wall-sliding move — split out so the special kinds can share them without a cycle) ·
+  `foes.js` (Gorger hunting, Pilferer flight, the torch, dread) · `deep.js` (walls).
 
 #### Renderer
 
