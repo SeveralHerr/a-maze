@@ -467,7 +467,9 @@ test('modes: the Shrine is shut on the title now that each mode owns a purse', (
 });
 
 test('modes: an enemy kind index is stable, because saves store it', () => {
-  assert.deepEqual([...ENEMY_KINDS], ['crawler', 'wraith']);
+  // Append-only: the Deep wave (§4.13) added two kinds AFTER the first two, which is the only legal
+  // way to add one — a saved `foes` list stores these indices.
+  assert.deepEqual([...ENEMY_KINDS], ['crawler', 'wraith', 'gorger', 'thief']);
 });
 
 

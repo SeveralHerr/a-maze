@@ -16,6 +16,7 @@
 import { generateMaze } from './generator.js';
 import { validateMaze } from './validator.js';
 import { populateLevel } from './populate.js';
+import { placeDeepFeatures } from './deep.js';
 
 /** @typedef {import('../core/types.js').LevelData} LevelData */
 
@@ -34,6 +35,8 @@ import { populateLevel } from './populate.js';
  * @property {number} [oil=0]        oil flasks to scatter
  * @property {number} [fuelSeconds=0] floor for the derived fuel budget (0 = derive entirely)
  * @property {number} [par=0]        floor for the derived par time (0 = derive entirely)
+ * @property {import('./deep.js').DeepParams} [deep] New Descent's stamped features (§4.13). Absent
+ *   in Classic Descent, where the level is exactly what it was before `deep.js` existed.
  */
 
 /**
@@ -63,6 +66,11 @@ export function buildLevel(params, seed) {
   const validation = validateMaze(maze);
   assertMazeValid(maze, validation, params.braid);
   const { items, torches, fuel, par } = populateLevel(maze, validation, params, seed);
+  // New Descent only (§4.13). Last, and gated on the params, so a classic build never gets here.
+  if (params.deep) {
+    const deep = placeDeepFeatures(maze, validation, items, torches, params.deep, seed);
+    return { maze, validation, items, torches, fuel, par, deep };
+  }
   return { maze, validation, items, torches, fuel, par };
 }
 

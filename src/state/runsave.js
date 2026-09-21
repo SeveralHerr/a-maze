@@ -26,7 +26,8 @@
  */
 
 import { TILE } from '../maze/constants.js';
-import { coerceMode } from './balance.js';
+import { DEEP, coerceMode } from './balance.js';
+import { restoreBreaks } from './deep.js';
 import { ENEMY_KINDS, ST_DEAD as FOE_DEAD } from './combat.js';
 
 /** @typedef {import('../core/types.js').GameState} GameState */
@@ -59,6 +60,7 @@ const MAX_TILES = 4096 * 4096;
  * @property {number} totalTime
  * @property {number} distance
  * @property {number} bestCombo
+ * @property {number} picks      pickaxes held (§4.13); absent in an older save, read as 0
  */
 
 /**
@@ -84,9 +86,13 @@ const MAX_TILES = 4096 * 4096;
  * @property {Array<[number, number, number, number]>} marks  chalk marks as [x, y, face, seed]
  * @property {number} hp         player health (New Descent, §4.11; 0 in Classic Descent)
  * @property {number} kills      enemies felled this run
- * @property {number[]} foes     four numbers per live enemy - kind index, x*64, y*64, hp - so a
- *   40-enemy floor costs ~160 numbers. Empty in Classic Descent, and an absent or rejected list
- *   simply leaves the freshly spawned set alone rather than refusing the whole save
+ * @property {number[]} foes     four numbers per pool slot - kind index, x*64, y*64, hp - so a
+ *   40-enemy floor costs ~160 numbers. **The dead are kept (hp 0)**: their remains stay on the
+ *   floor (§4.13), so a continued run finds the bodies where it left them. Empty in Classic
+ *   Descent, and an absent or rejected list simply leaves the freshly spawned set alone rather
+ *   than refusing the whole save
+ * @property {number[]} breaks   tile indices broken to floor (§4.13). `hash` is of the floor AS
+ *   BUILT, so the fingerprint still matches a freshly generated level and these are re-applied
  */
 
 /**
@@ -221,7 +227,13 @@ export function tileHash(tiles) {
  */
 function totalsOf(state) {
   const run = state.run;
-  return { score: run.score, totalTime: run.totalTime, distance: run.distance, bestCombo: run.bestCombo };
+  return {
+    score: run.score,
+    totalTime: run.totalTime,
+    distance: run.distance,
+    bestCombo: run.bestCombo,
+    picks: run.picks > 0 ? run.picks : 0,
+  };
 }
 
 /**
@@ -262,7 +274,9 @@ export function snapshotMidLevel(state) {
       w: maze.width,
       h: maze.height,
       items: items.length,
-      hash: tileHash(maze.tiles),
+      // The floor as BUILT (`levelReady` fingerprints it before a wall can fall, §4.13) — hashing
+      // the live tiles would name a level no generator will ever produce again.
+      hash: builtHash(state, maze.tiles),
       x: p.x,
       y: p.y,
       angle: p.angle,
@@ -280,15 +294,29 @@ export function snapshotMidLevel(state) {
       hp: run.hp > 0 ? run.hp : 0,
       kills: run.kills > 0 ? run.kills : 0,
       foes: encodeFoes(state),
+      breaks: Array.isArray(state.breaks) ? state.breaks.slice(0, DEEP.MAX_BREAKS) : [],
     },
   };
+}
+
+/**
+ * The fingerprint of the level as the generator built it: `sim.tileHash` when `levelReady` recorded
+ * one, else the live tiles (a hand-built state in a test, where nothing has been broken).
+ * @param {Readonly<GameState>} state
+ * @param {Uint8Array} tiles
+ * @returns {number}
+ */
+function builtHash(state, tiles) {
+  const sim = /** @type {any} */ (state).sim;
+  return sim && typeof sim.tileHash === 'number' && sim.tileHash > 0 ? sim.tileHash : tileHash(tiles);
 }
 
 /**
  * Pack the live enemies into a flat number list: kind index, x and y in 64ths of a tile, and hit
  * points - four numbers each (ARCHITECTURE.md §4.11). Positions are quantised because a sixty-fourth
  * of a tile is finer than a monster's silhouette, and a full double per coordinate would triple the
- * list for nothing. Dead slots are skipped, so a cleared floor saves an empty list.
+ * list for nothing. Dead slots are KEPT, with 0 hit points: remains stay on the floor (§4.13), and
+ * keeping every slot also keeps the list aligned with the pool it is restored onto.
  * @param {Readonly<GameState>} state
  * @returns {number[]}
  */
@@ -299,9 +327,10 @@ function encodeFoes(state) {
   if (!Array.isArray(list)) return out;
   for (let i = 0; i < list.length && out.length < MAX_FOES * 4; i++) {
     const e = list[i];
-    if (!e || e.st === FOE_DEAD || !(e.hp > 0)) continue;
+    if (!e) continue;
     const kind = ENEMY_KINDS.indexOf(e.kind);
-    out.push(kind < 0 ? 0 : kind, Math.round(e.x * 64), Math.round(e.y * 64), Math.round(e.hp));
+    const hp = e.st === FOE_DEAD || !(e.hp > 0) ? 0 : Math.max(1, Math.round(e.hp));
+    out.push(kind < 0 ? 0 : kind, Math.round(e.x * 64), Math.round(e.y * 64), hp);
   }
   return out;
 }
@@ -368,6 +397,8 @@ export function sanitizeRunSave(raw) {
   const totalTime = num(tt.totalTime, 0, 1e9);
   const distance = num(tt.distance, 0, 1e12);
   const bestCombo = int(tt.bestCombo, 0, 1e9);
+  // Absent before the Deep wave; junk reads as none rather than refusing the run.
+  const picks = int(tt.picks, 0, DEEP.MAX_PICKS) || 0;
   if (score === null || totalTime === null || distance === null || bestCombo === null) return null;
   /** @type {RunSave} */
   const out = {
@@ -378,7 +409,7 @@ export function sanitizeRunSave(raw) {
     level,
     mazeSeed: null,
     runBest,
-    totals: { score, totalTime, distance, bestCombo },
+    totals: { score, totalTime, distance, bestCombo, picks },
     mid: null,
   };
   if (r.mid === null || r.mid === undefined) return out;
@@ -449,7 +480,7 @@ function sanitizeMid(raw) {
       const kind = int(m.foes[i], 0, ENEMY_KINDS.length - 1);
       const fx = int(m.foes[i + 1], 0, w * 64);
       const fy = int(m.foes[i + 2], 0, h * 64);
-      const fhp = int(m.foes[i + 3], 1, 1e6);
+      const fhp = int(m.foes[i + 3], 0, 1e6);
       // One malformed entry drops the enemy list, not the save: the floor then starts with the
       // monsters it would have had anyway, which is a fair fallback and never a broken one.
       if (kind === null || fx === null || fy === null || fhp === null) {
@@ -459,7 +490,21 @@ function sanitizeMid(raw) {
       foes.push(kind, fx, fy, fhp);
     }
   }
+  // Broken walls (§4.13). Like `foes`: one bad entry drops the list, never the save.
+  /** @type {number[]} */
+  const breaks = [];
+  if (Array.isArray(m.breaks) && m.breaks.length <= DEEP.MAX_BREAKS) {
+    for (const b of m.breaks) {
+      const idx = int(b, 0, w * h - 1);
+      if (idx === null) {
+        breaks.length = 0;
+        break;
+      }
+      breaks.push(idx);
+    }
+  }
   return {
+    breaks,
     w, h, items, hash, x, y, angle, fuel, gems, levelTime, refuels, chalk, reserve,
     emberUsed: m.emberUsed === true,
     mapFound: m.mapFound === true,
@@ -510,9 +555,12 @@ export function applyMid(state, mid) {
   // The pose must be standing on floor, or the body would start inside a wall.
   const tx = Math.floor(mid.x);
   const ty = Math.floor(mid.y);
-  if (tx < 0 || ty < 0 || tx >= maze.width || ty >= maze.height || maze.tiles[ty * maze.width + tx] !== TILE.FLOOR) {
-    return false;
-  }
+  // …counting a wall this save broke as floor: the player may well be standing in the gap.
+  const under = ty * maze.width + tx;
+  if (tx < 0 || ty < 0 || tx >= maze.width || ty >= maze.height) return false;
+  if (maze.tiles[under] !== TILE.FLOOR && !(Array.isArray(mid.breaks) && mid.breaks.includes(under))) return false;
+  restoreBreaks(state, mid.breaks);
+  if (maze.tiles[under] !== TILE.FLOOR) return false; // named the outer ring: never opened
 
   for (let i = 0; i < items.length; i++) items[i].taken = taken[i] === 1;
   explored.set(seen);
@@ -581,8 +629,13 @@ function applyFoes(state, mid) {
     e.py = e.y;
     e.hpMax = Math.max(e.hpMax, foes[i * 4 + 3]);
     e.hp = Math.min(e.hpMax, foes[i * 4 + 3]);
-    e.st = 0;
-    e.t = 0;
+    // Remains (§4.13): a slot saved with no hit points comes back as the body it was.
+    const dead = !(e.hp > 0);
+    e.st = dead ? FOE_DEAD : 0;
+    e.t = dead ? 1e3 : 0;
+    e.prey = -1;
+    e.carry = false;
+    e.back = -1;
     e.cool = 0;
     e.hunt = 0;
     e.hurt = 0;

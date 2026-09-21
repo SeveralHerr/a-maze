@@ -201,6 +201,9 @@ test('createInitialState: a clean, valid, contract-shaped state', () => {
     hpMax: 0,
     kills: 0,
     iframes: 0,
+    // The Deep wave (4.13): no pickaxes, and nobody has the torch. Both stay this way in Classic.
+    picks: 0,
+    torchStolen: false,
     // How the run ended (§4.12). A run that has not ended still carries the field, and carries the
     // torch — which is what it is heading for.
     endCause: 'torch',

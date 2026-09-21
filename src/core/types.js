@@ -237,6 +237,8 @@
  *   but does not — which is what stops a rhythm-swinger locking a creature down for ever
  * @property {number} prey           pool index of the creature a Gorger is hunting, −1 for none (§4.13)
  * @property {boolean} carry         this Pilferer is holding the player's torch (§4.13)
+ * @property {number} back           tile index a fleeing Pilferer just left, −1 for none: it never
+ *   doubles back unless cornered (§4.13)
  */
 
 /**
@@ -343,7 +345,7 @@
  *   | {type:'playerHit', kind:EnemyKind|'spikes', damage:number, x:number, y:number}
  *   | {type:'wallHit', x:number, y:number}
  *   | {type:'wallBreak', x:number, y:number, tx:number, ty:number, by:'sword'|'pick', secret:boolean}
- *   | {type:'dig', ok:boolean, x:number, y:number}
+ *   | {type:'dig', ok:boolean, why:''|'empty'|'reach'|'edge', x:number, y:number}
  *   | {type:'torchStolen', x:number, y:number} | {type:'torchBack', x:number, y:number}
  *   | {type:'predation', kind:EnemyKind, x:number, y:number}
  *   | {type:'enemyWake', kind:EnemyKind, x:number, y:number}

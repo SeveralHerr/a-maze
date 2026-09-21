@@ -77,12 +77,15 @@ import {
   healOnOil,
   startAttack,
   stepCombat,
+  hurtPlayer,
 } from './combat.js';
+import { castWall, digWall, spikedContact, wallHit } from './deep.js';
 import {
   ATTRACT,
   BOB,
   BUMP,
   CHALK,
+  DEEP,
   FUEL,
   PLAYER,
   SCORE,
@@ -124,6 +127,7 @@ const BASE_PERKS = Object.freeze(computePerks(null));
  * @property {boolean} [chalk] the `chalk` action was pressed this step (ARCHITECTURE.md §4.9)
  * @property {boolean} [attack] the `attack` action was pressed this step (New Descent, §4.11)
  * @property {boolean} [attackHeld] the sword button is still down (§4.11): the swing repeats
+ * @property {boolean} [dig]   the `dig` action was pressed this step (the pickaxe, §4.13)
  * @property {boolean} [auto]  Auto Explore wrote this step's axes (§4.10): the torch burns at
  *   `AUTO_DRAIN_SCALE` — its calm pace over the walking pace — so oil per tile matches normal play
  */
@@ -149,6 +153,8 @@ const BASE_PERKS = Object.freeze(computePerks(null));
  * @property {number} drain        the level's fuel drain multiplier (`balance.drainRate` × Slow Wick)
  * @property {number} flaskBase    a flask's base value on this level (`oilFuel` of the base tank), or 0
  *   for "derive it from `run.fuelMax`" (a state installed without `levelReady`)
+ * @property {number} tileHash     FNV-1a of the floor AS BUILT, taken by `levelReady` before any wall
+ *   can be broken (§4.13) — the fingerprint a mid-level save must carry. 0 = not recorded
  * @property {number} scrollIdx    index of this level's map scroll in `levelData.items`, or −1
  * @property {boolean} attackHeld  the sword button is down this step (New Descent, §4.11)
  * @property {number} hitStop      seconds of impact freeze still owed (§4.11). While it is above
@@ -253,6 +259,7 @@ export function createSimScratch() {
     drain: 1,
     flaskBase: 0,
     scrollIdx: -1,
+    tileHash: 0,
     attackHeld: false,
     hitStop: 0,
     gridFor: null,
@@ -299,6 +306,7 @@ export function resetSimScratch(sim) {
   sim.drain = 1;
   sim.flaskBase = 0;
   sim.scrollIdx = -1;
+  sim.tileHash = 0;
   sim.attackHeld = false;
   sim.hitStop = 0;
   // Drops the reference to the previous level's data — and forces a rebuild before the next query.
@@ -1028,6 +1036,15 @@ function takeItem(state, it) {
     state.events.push({ type: 'pickup', kind: 'map', x: it.x, y: it.y, value: 0 });
     return;
   }
+  if (it.kind === 'pick') {
+    // A pickaxe (§4.13). Left on the floor when the player already carries all they can, exactly
+    // as a flask is left by a full tank — walking past it again later still works.
+    if (run.picks >= DEEP.MAX_PICKS) return;
+    it.taken = true;
+    run.picks++;
+    state.events.push({ type: 'pickup', kind: 'pick', x: it.x, y: it.y, value: 1 });
+    return;
+  }
   if (it.kind === 'gem') {
     it.taken = true;
     run.gems++;
@@ -1459,6 +1476,16 @@ export function stepPlayingBody(state, input) {
       p.shake = sh > 1 ? 1 : sh;
       state.events.push({ type: 'bump', strength });
     }
+    // Spiked walls (New Descent, §4.13). Gated on the speed the wall ABSORBED, so brushing along
+    // spikes while rounding a corner costs nothing and running into them does; and on the mode
+    // first, so a Classic Descent step pays one string compare on a step it was already blocked.
+    if (state.mode === 'combat' && lost >= DEEP.SPIKE_MIN_SPEED && run.iframes <= 0) {
+      const lx = _move[2];
+      const ly = _move[3];
+      if (spikedContact(state, blocked, lx > 0 ? 1 : lx < 0 ? -1 : 0, ly > 0 ? 1 : ly < 0 ? -1 : 0)) {
+        hurtPlayer(state, DEEP.SPIKE_DAMAGE, 'spikes', p.x + (lx > 0 ? 0.5 : lx < 0 ? -0.5 : 0), p.y + (ly > 0 ? 0.5 : ly < 0 ? -0.5 : 0));
+      }
+    }
   }
 
   // ── Head bob & footsteps ─────────────────────────────────────────────────────────────────
@@ -1503,6 +1530,7 @@ export function stepPlayingBody(state, input) {
   // on a classic step from the version that called through and returned.
   if (state.mode === 'combat') {
     if (input.attack === true) startAttack(state);
+    if (input.dig === true) digWall(state);
     // Parked on the scratch rather than passed down: `stepCombat` takes no arguments by design
     // (see `combatDt`), and the held state must survive into the sword's own step.
     sim.attackHeld = input.attackHeld === true;
@@ -1634,55 +1662,28 @@ function chalkWall(state) {
     state.events.push({ type: 'chalk', ok: false, x: p.x, y: p.y });
     return;
   }
-  const maze = level.maze;
-  const w = maze.width;
-  const h = maze.height;
-  const tiles = maze.tiles;
-  const rdx = Math.cos(p.angle);
-  const rdy = Math.sin(p.angle);
-  const ddx = rdx === 0 ? 1e30 : Math.abs(1 / rdx);
-  const ddy = rdy === 0 ? 1e30 : Math.abs(1 / rdy);
-  let mx = Math.floor(p.x);
-  let my = Math.floor(p.y);
-  const stepX = rdx < 0 ? -1 : 1;
-  const stepY = rdy < 0 ? -1 : 1;
-  let sdx = (rdx < 0 ? p.x - mx : mx + 1 - p.x) * ddx;
-  let sdy = (rdy < 0 ? p.y - my : my + 1 - p.y) * ddy;
-  for (let i = 0; i < CHALK.MAX_CELLS; i++) {
-    let side = 0;
-    let d = 0;
-    if (sdx < sdy) {
-      d = sdx;
-      sdx += ddx;
-      mx += stepX;
-    } else {
-      d = sdy;
-      sdy += ddy;
-      my += stepY;
-      side = 1;
-    }
-    if (d > CHALK.REACH) break;
-    if (mx < 0 || my < 0 || mx >= w || my >= h) break;
-    if (!solidAt(tiles, w, h, mx, my)) continue;
-    // Outward normal of the face entered: moving +x enters through the west face, and so on.
-    const face = /** @type {0|1|2|3} */ (side === 0 ? (stepX > 0 ? 2 : 0) : stepY > 0 ? 3 : 1);
-    const hx = p.x + rdx * d;
-    const hy = p.y + rdy * d;
-    const marks = state.marks;
-    for (let k = 0; k < marks.length; k++) {
-      const m = marks[k];
-      if (m.x === mx && m.y === my && m.face === face) {
-        state.events.push({ type: 'chalk', ok: false, x: hx, y: hy });
-        return;
-      }
-    }
-    run.chalk--;
-    const seed = (Math.imul(mx, 73856093) ^ Math.imul(my, 19349663) ^ Math.imul(face + 1, 83492791) ^ Math.imul(marks.length + 1, 2654435761 | 0)) >>> 0;
-    marks.push({ x: mx, y: my, face, seed });
-    state.events.push({ type: 'chalk', ok: true, x: hx, y: hy });
+  // One shared ray answers "what wall am I looking at" for chalk, the pickaxe and the sword (§4.13).
+  if (!castWall(state, CHALK.REACH, CHALK.MAX_CELLS)) {
+    state.events.push({ type: 'chalk', ok: false, x: p.x, y: p.y });
     return;
   }
-  state.events.push({ type: 'chalk', ok: false, x: p.x, y: p.y });
+  const mx = wallHit.tx;
+  const my = wallHit.ty;
+  const face = wallHit.face;
+  const hx = wallHit.x;
+  const hy = wallHit.y;
+  const marks = state.marks;
+  for (let k = 0; k < marks.length; k++) {
+    const m = marks[k];
+    if (m.x === mx && m.y === my && m.face === face) {
+      state.events.push({ type: 'chalk', ok: false, x: hx, y: hy });
+      return;
+    }
+  }
+  run.chalk--;
+  const seed = (Math.imul(mx, 73856093) ^ Math.imul(my, 19349663) ^ Math.imul(face + 1, 83492791) ^ Math.imul(marks.length + 1, 2654435761 | 0)) >>> 0;
+  marks.push({ x: mx, y: my, face, seed });
+  state.events.push({ type: 'chalk', ok: true, x: hx, y: hy });
 }
 
 // ─── Attract mode (title screen) ─────────────────────────────────────────────────────────────

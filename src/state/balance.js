@@ -1666,7 +1666,162 @@ export const COMBAT = Object.freeze({
     stagger: 0.42,
     score: 2,
   }),
+
+  /**
+   * The Gorger (§4.13): huge, slow and very hard to kill. It out-reaches the sword and hits for
+   * nearly a third of a health bar, but it telegraphs for most of a second — it is a thing to get
+   * out of the way of, and the reason to is audible long before it is visible (`DEEP.DREAD_TILES`).
+   * 260 hp is eleven clean swings at level 3: killable, by a player who has decided to.
+   */
+  GORGER: Object.freeze({
+    hp: 260,
+    speed: 1.05,
+    radius: 0.42,
+    reach: 1.5,
+    damage: 30,
+    windUp: 0.85,
+    strike: 0.2,
+    recover: 1.35,
+    stagger: 0.3,
+    score: 5,
+  }),
+
+  /**
+   * The Pilferer (§4.13): small, quick and fragile. Its "damage" is only what it does when the
+   * torch is already gone — its real blow takes the torch. `speed` is how it closes;
+   * `fleeSpeed` is how it runs once it has the torch, and is deliberately a little UNDER the
+   * player's `WALK_SPEED` (3.2): a thief nobody can catch is a punishment, one that a determined
+   * chase reels in over a corridor or two is a game.
+   */
+  THIEF: Object.freeze({
+    hp: 44,
+    speed: 2.9,
+    fleeSpeed: 2.8,
+    radius: 0.24,
+    reach: 0.95,
+    damage: 5,
+    windUp: 0.22,
+    strike: 0.1,
+    recover: 0.4,
+    stagger: 0.35,
+    score: 3,
+  }),
 });
+
+/**
+ * Every number the Deep wave added (ARCHITECTURE.md §4.13) that is not a creature's stat block.
+ * New Descent only: nothing here is read on a Classic Descent step.
+ */
+export const DEEP = Object.freeze({
+  // ── Who is on the floor ─────────────────────────────────────────────────────────────────────
+  /** First floor with a Pilferer, and the floor a second one joins. One is a story; three is a tax. */
+  THIEF_FROM: 2,
+  THIEF_SECOND_FROM: 8,
+  /** First floor with a Gorger, how many floors between each additional one, and the most there are. */
+  GORGER_FROM: 3,
+  GORGER_EVERY: 4,
+  GORGER_MAX: 3,
+  /**
+   * Carrion: bodies the player did not make. None before the Gorger exists to explain them — the
+   * first two floors teach "a body means I have been here", and floor three breaks that promise.
+   */
+  CARRION_FROM: 3,
+  CARRION_BASE: 3,
+  CARRION_PER_LEVEL: 0.5,
+  CARRION_MAX: 10,
+
+  // ── The Gorger ──────────────────────────────────────────────────────────────────────────────
+  /** Tiles at which the nearest living Gorger starts to be HEARD (`derived.dread` leaves 0). */
+  DREAD_TILES: 15,
+  /** A sleeping Gorger only hunts inside this radius of the player: nobody witnesses the rest. */
+  ACTIVE_TILES: 24,
+  /** How far it notices prey, how often it looks, and how long it feeds on a kill. */
+  PREY_TILES: 6,
+  PREY_SCAN_S: 0.5,
+  FEED_SECONDS: 5,
+  /** Hunting pace, as a fraction of its chase speed: it ambles toward food, it does not charge. */
+  HUNT_SPEED: 0.85,
+
+  // ── The Pilferer ────────────────────────────────────────────────────────────────────────────
+  THIEF: Object.freeze({
+    /** The player's light while the torch is gone, as a multiplier on `view.light`. Not zero: a
+     * black screen is not darkness, it is a broken game. Enough to see the wall you are touching. */
+    DARK_LIGHT: 0.2,
+    /** Seconds it runs before it cowers, and seconds it then rests before it can run again. */
+    TIRE_SECONDS: 12,
+    REST_SECONDS: 3.5,
+    /** A cowering carrier bolts again when the player comes this close with line of sight. */
+    SPOOK_TILES: 4.5,
+    /** How near a tile centre counts as "arrived" for the corridor runner, tiles. */
+    ARRIVE: 0.12,
+  }),
+
+  // ── Walls ───────────────────────────────────────────────────────────────────────────────────
+  /** Health a spiked wall takes, and the speed INTO the wall (tiles/s) below which it takes none —
+   * brushing along spikes while turning a corner is not running into them. */
+  SPIKE_DAMAGE: 8,
+  SPIKE_MIN_SPEED: 1.1,
+  /** How far the pickaxe reaches, tiles, and the DDA's cell budget for that ray. */
+  DIG_REACH: 1.6,
+  DIG_MAX_CELLS: 4,
+  /** Most pickaxes a player can carry. */
+  MAX_PICKS: 3,
+  /** Score for opening a secret chamber, multiplied by the depth (like a gem). */
+  SECRET_SCORE: 150,
+  /** Most walls a single floor remembers being broken (the save's bound, and a sanity cap). */
+  MAX_BREAKS: 64,
+
+  // ── Placement densities (`deepParams`) ──────────────────────────────────────────────────────
+  SECRET_CELLS: 160,
+  SECRET_MIN: 2,
+  SECRET_MAX: 12,
+  SPIKES_FROM: 2,
+  SPIKE_CELLS: 22,
+  SPIKE_MAX: 320,
+  PICKS_FROM: 2,
+});
+
+/**
+ * What `src/maze/deep.js` should stamp into a New Descent floor (§4.13). main.js adds this to
+ * `levelParams(level)` as `deep` **only in `'combat'`** — a classic build never sees it.
+ * @param {number} level 1-based
+ * @returns {{secrets:number, spikes:number, picks:number}}
+ */
+export function deepParams(level) {
+  const lv = Number.isFinite(level) && level > 1 ? Math.floor(level) : 1;
+  const cells = levelParams(lv).cells;
+  return {
+    secrets: clamp(Math.round(cells / DEEP.SECRET_CELLS), DEEP.SECRET_MIN, DEEP.SECRET_MAX),
+    // Floor 1 teaches the sword and the torch; the walls start biting on floor 2.
+    spikes: lv >= DEEP.SPIKES_FROM ? clamp(Math.round(cells / DEEP.SPIKE_CELLS), 1, DEEP.SPIKE_MAX) : 0,
+    picks: lv >= DEEP.PICKS_FROM ? 1 : 0,
+  };
+}
+
+/**
+ * How many of a floor's enemy slots go to the special kinds and to carrion (§4.13). These are
+ * carved OUT OF `combatParams(level).count`, never added to it, so `COMBAT.MAX_ENEMIES` stays the
+ * bound every per-step and per-frame pass is O(·) in — and they never take more than half the
+ * floor, so a small level still has something ordinary to fight.
+ * @param {number} level 1-based
+ * @returns {{gorgers:number, thieves:number, carrion:number}}
+ */
+export function deepSpawns(level) {
+  const lv = Number.isFinite(level) && level > 1 ? Math.floor(level) : 1;
+  const count = combatParams(lv).count;
+  let budget = count >> 1;
+  const take = (/** @type {number} */ n) => {
+    const got = n < budget ? n : budget;
+    budget -= got;
+    return got;
+  };
+  const gorgers = take(lv >= DEEP.GORGER_FROM ? Math.min(DEEP.GORGER_MAX, 1 + Math.floor((lv - DEEP.GORGER_FROM) / DEEP.GORGER_EVERY)) : 0);
+  const thieves = take(lv >= DEEP.THIEF_SECOND_FROM ? 2 : lv >= DEEP.THIEF_FROM ? 1 : 0);
+  const carrion = take(
+    lv >= DEEP.CARRION_FROM ? Math.min(DEEP.CARRION_MAX, Math.round(DEEP.CARRION_BASE + (lv - DEEP.CARRION_FROM) * DEEP.CARRION_PER_LEVEL)) : 0,
+  );
+  return { gorgers, thieves, carrion };
+}
 
 /**
  * The enemy curve for a depth (§4.11). Together with `enemyStats` this is the only place in the
@@ -1691,15 +1846,32 @@ export function combatParams(level) {
 }
 
 /**
- * The tuning block for one enemy kind.
- *
- * The return type is the *union*, not `typeof COMBAT.CRAWLER`: both blocks are frozen object
- * literals, so TypeScript infers each field as its own literal type (`hp: 78` rather than `number`)
- * and the wraith is therefore not assignable to the crawler's type. Naming the union is what makes
- * the annotation true; `src/state/typecheck.test.mjs` is what noticed it was not.
+ * The shape every creature's tuning block shares. Written out as plain `number`s because the
+ * blocks are frozen literals: TypeScript infers `hp: 78` rather than `hp: number` for each, so no
+ * block is assignable to another's `typeof` — naming the common shape is what makes one return
+ * type true for all four (`src/state/typecheck.test.mjs` is what noticed the first version was not).
+ * @typedef {{hp:number, speed:number, radius:number, reach:number, damage:number, windUp:number,
+ *   strike:number, recover:number, stagger:number, score:number}} EnemyStats
+ */
+
+/**
+ * Kind → tuning block. A table, not a chain of comparisons: a fifth creature is a row here and a
+ * block above, and nothing that calls `enemyStats` learns it exists.
+ * @type {Readonly<Record<EnemyKind, EnemyStats>>}
+ */
+const ENEMY_STATS = Object.freeze({
+  crawler: COMBAT.CRAWLER,
+  wraith: COMBAT.WRAITH,
+  gorger: COMBAT.GORGER,
+  thief: COMBAT.THIEF,
+});
+
+/**
+ * The tuning block for one enemy kind. An unknown kind reads as a crawler — the cheapest creature
+ * is the safest thing for corrupt data to turn into.
  * @param {EnemyKind} kind
- * @returns {typeof COMBAT.CRAWLER | typeof COMBAT.WRAITH}
+ * @returns {EnemyStats}
  */
 export function enemyStats(kind) {
-  return kind === 'wraith' ? COMBAT.WRAITH : COMBAT.CRAWLER;
+  return ENEMY_STATS[kind] || COMBAT.CRAWLER;
 }

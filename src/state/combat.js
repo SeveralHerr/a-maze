@@ -36,9 +36,28 @@
  */
 
 import { TILE } from '../maze/constants.js';
-import { TAU, angleDiff, clamp01, wrapAngle } from '../core/math.js';
+import { TAU, clamp01 } from '../core/math.js';
 import { createRng } from '../core/rng.js';
-import { BOB, COMBAT, PLAYER, combatParams, enemyStats } from './balance.js';
+import { COMBAT, DEEP, PLAYER, combatParams, deepSpawns, enemyStats } from './balance.js';
+import { strikeWall } from './deep.js';
+import { carrierSpooked, huntPrey, returnTorch, startFlee, stealTorch, stepFlee, updateDread } from './foes.js';
+import {
+  ST_IDLE,
+  ST_CHASE,
+  ST_WIND,
+  ST_STRIKE,
+  ST_RECOVER,
+  ST_STAGGER,
+  ST_DEAD,
+  ST_FLEE,
+  ST_FEED,
+  faceToward,
+  installPrimitives,
+  moveEnemy,
+  seesPoint,
+} from './combat-prims.js';
+
+export { installPrimitives };
 
 /** @typedef {import('../core/types.js').Enemy} Enemy */
 /** @typedef {import('../core/types.js').EnemyKind} EnemyKind */
@@ -47,13 +66,7 @@ import { BOB, COMBAT, PLAYER, combatParams, enemyStats } from './balance.js';
 
 // ─── Enemy states (the `Enemy.st` values of §3) ──────────────────────────────────────────────
 
-export const ST_IDLE = 0;
-export const ST_CHASE = 1;
-export const ST_WIND = 2;
-export const ST_STRIKE = 3;
-export const ST_RECOVER = 4;
-export const ST_STAGGER = 5;
-export const ST_DEAD = 6;
+export { ST_IDLE, ST_CHASE, ST_WIND, ST_STRIKE, ST_RECOVER, ST_STAGGER, ST_DEAD, ST_FLEE, ST_FEED };
 
 // ─── Sword states (the `GameState.attack.st` values of §3) ───────────────────────────────────
 
@@ -67,7 +80,7 @@ export const SW_RECOVER = 3;
  * order is part of the save format — append, never reorder.
  * @type {ReadonlyArray<EnemyKind>}
  */
-export const ENEMY_KINDS = Object.freeze(/** @type {EnemyKind[]} */ (['crawler', 'wraith']));
+export const ENEMY_KINDS = Object.freeze(/** @type {EnemyKind[]} */ (['crawler', 'wraith', 'gorger', 'thief']));
 
 /**
  * How often a spawn is a wraith, by depth. None at all on level 1 — the first floor teaches the
@@ -83,9 +96,6 @@ function wraithChance(level) {
 }
 
 // ─── Module scratch (reused; never escapes a synchronous call) ───────────────────────────────
-
-/** Collision I/O for an enemy move: in [x, y, dx, dy, r], out [x, y, lostDx, lostDy]. */
-const _move = new Float64Array(5);
 
 /**
  * This step's `dt`, handed over through a typed-array slot rather than as a call argument.
@@ -136,6 +146,11 @@ function createEnemy(id) {
     kx: 0,
     ky: 0,
     kt: 0,
+    // The Deep wave (§4.13): the pool slot a Gorger is hunting, whether this Pilferer holds the
+    // torch, and the tile a fleeing one just left (so it never doubles back unless cornered).
+    prey: -1,
+    carry: false,
+    back: -1,
   };
 }
 
@@ -205,10 +220,25 @@ export function spawnEnemies(state) {
   const ey = Math.floor(maze.exit.y);
   const pWraith = wraithChance(state.level);
   const TRIES_PER_ENEMY = 48;
+  // The Deep wave (§4.13). The special kinds and the carrion take the LAST slots of the floor's
+  // ordinary count: carved out of it rather than added, so `MAX_ENEMIES` still bounds everything —
+  // and last, so the ordinary slots before them draw exactly the stream they always drew.
+  const special = deepSpawns(state.level);
+  const carrionFrom = list.length - special.carrion;
+  const thiefFrom = carrionFrom - special.thieves;
+  const gorgerFrom = thiefFrom - special.gorgers;
+  // Nothing spawns inside a sealed chamber: a monster walled in with the loot can never reach the
+  // player, and a Gorger or a Pilferer in there is a creature the floor simply does not have.
+  const rooms = level.deep && Array.isArray(level.deep.rooms) ? level.deep.rooms : null;
 
   for (let i = 0; i < list.length; i++) {
     const e = list[i];
-    const kind = /** @type {EnemyKind} */ (rng.chance(pWraith) ? 'wraith' : 'crawler');
+    const carrion = i >= carrionFrom;
+    /** @type {EnemyKind} */
+    let kind;
+    if (i >= gorgerFrom && i < thiefFrom) kind = 'gorger';
+    else if (i >= thiefFrom && i < carrionFrom) kind = 'thief';
+    else kind = rng.chance(pWraith) ? 'wraith' : 'crawler';
     const stats = enemyStats(kind);
     let tx = -1;
     let ty = -1;
@@ -223,6 +253,7 @@ export function spawnEnemies(state) {
       const ddx = cx + 0.5 - sx;
       const ddy = cy + 0.5 - sy;
       if (ddx * ddx + ddy * ddy < clear2) continue;
+      if (rooms !== null && rooms.includes(cy * w + cx)) continue;
       tx = cx;
       ty = cy;
       break;
@@ -257,6 +288,15 @@ export function spawnEnemies(state) {
     e.ky = 0;
     e.kt = 0;
     e.awake = false;
+    e.prey = -1;
+    e.carry = false;
+    e.back = -1;
+    if (carrion) {
+      // A body the player did not make (§4.13): already dead, already settled.
+      e.hp = 0;
+      e.st = /** @type {EnemyState} */ (ST_DEAD);
+      e.t = COMBAT.CORPSE_SECONDS;
+    }
   }
 }
 
@@ -381,6 +421,8 @@ function resolveSwing(state) {
       hits++;
     }
   }
+  // …and the wall, if nothing alive took the blow (§4.13): a cracked wall crumbles, then falls.
+  if (hits === 0 && strikeWall(state) !== 0) hits = 1;
   state.attack.hits = hits;
   state.events.push({ type: 'swing', hit: hits > 0 });
 }
@@ -422,6 +464,8 @@ function damageEnemy(state, e, amount) {
     e.hp = 0;
     e.st = /** @type {EnemyState} */ (ST_DEAD);
     e.t = 0;
+    // Killing the Pilferer that holds the torch is how the torch comes back (§4.13).
+    if (e.carry === true) returnTorch(state, e);
     const run = state.run;
     run.kills++;
     const value = COMBAT.KILL_SCORE * state.level * enemyStats(e.kind).score;
@@ -448,9 +492,25 @@ function damageEnemy(state, e, amount) {
  * @returns {void}
  */
 function damagePlayer(state, e) {
+  hurtPlayer(state, e.damage, e.kind, e.x, e.y);
+}
+
+/**
+ * Take health off the player — from a creature's blow or from a spiked wall (§4.13) — with every
+ * piece of feedback a hurt carries: the invulnerability window, the shake, the hitstop and the
+ * `playerHit` event the flash, the wound vignette, the direction wedge and the sound all hang off.
+ * Called only on the step something actually connects, so the doubles passed here are not a
+ * per-step allocation.
+ * @param {SimState} state
+ * @param {number} amount
+ * @param {EnemyKind|'spikes'} kind what did it
+ * @param {number} x where it came from, world tiles
+ * @param {number} y
+ * @returns {boolean} false when the player was still invulnerable and nothing landed
+ */
+export function hurtPlayer(state, amount, kind, x, y) {
   const run = state.run;
-  if (run.iframes > 0) return;
-  const amount = e.damage;
+  if (run.iframes > 0) return false;
   run.hp -= amount;
   run.iframes = COMBAT.IFRAMES;
   const p = state.player;
@@ -458,7 +518,8 @@ function damagePlayer(state, e) {
   p.shake = sh > 1 ? 1 : sh;
   if (state.sim.hitStop < COMBAT.HITSTOP_HURT) state.sim.hitStop = COMBAT.HITSTOP_HURT;
   if (run.hp < 0) run.hp = 0;
-  state.events.push({ type: 'playerHit', kind: e.kind, damage: amount, x: e.x, y: e.y });
+  state.events.push({ type: 'playerHit', kind, damage: amount, x, y });
+  return true;
 }
 
 // ─── Enemies ─────────────────────────────────────────────────────────────────────────────────
@@ -503,6 +564,7 @@ export function stepCombat(state) {
   const p = state.player;
   const wake2 = COMBAT.WAKE_TILES * COMBAT.WAKE_TILES;
   const lose2 = COMBAT.LOSE_TILES * COMBAT.LOSE_TILES;
+  const active2 = DEEP.ACTIVE_TILES * DEEP.ACTIVE_TILES;
   let awakeN = 0;
 
   for (let i = 0; i < list.length; i++) {
@@ -547,11 +609,24 @@ export function stepCombat(state) {
     if (!e.awake) {
       if (d2 > wake2 || !seesPoint(maze, e.x, e.y, p.x, p.y)) {
         e.t += dt;
+        // A Gorger nobody has noticed is not idle: it is hunting the floor's other creatures
+        // (§4.13). Only near enough to the player to be witnessed — past that it costs this compare.
+        if (e.kind === 'gorger' && d2 <= active2) huntPrey(state, list, e, dt);
         continue;
       }
-      e.awake = true;
-      e.st = /** @type {EnemyState} */ (ST_CHASE);
-      e.t = 0;
+      if (e.carry === true) {
+        // A cowering torch-carrier does not come for the player, it bolts — and only once rested
+        // and genuinely close, or it would be gone again before it could be seen.
+        if (!carrierSpooked(e, d2)) {
+          e.t += dt;
+          continue;
+        }
+        startFlee(e);
+      } else {
+        e.awake = true;
+        e.st = /** @type {EnemyState} */ (ST_CHASE);
+        e.t = 0;
+      }
       // Noticing the player is a moment, and the player should hear it happen from across a dark
       // corridor — it is the only warning the mode gives before something arrives.
       state.events.push({ type: 'enemyWake', kind: e.kind, x: e.x, y: e.y });
@@ -559,8 +634,12 @@ export function stepCombat(state) {
 
     const sees = seesPoint(maze, e.x, e.y, p.x, p.y);
     if (sees) {
-      e.lkx = p.x;
-      e.lky = p.y;
+      // A fleeing Pilferer keeps its OWN target in `lkx/lky` — the next tile of its run (§4.13).
+      // Overwriting it with the player's position made the thief sprint straight back at them.
+      if (e.st !== ST_FLEE) {
+        e.lkx = p.x;
+        e.lky = p.y;
+      }
       e.hunt = COMBAT.HUNT_SECONDS;
     } else {
       e.hunt -= dt;
@@ -579,6 +658,7 @@ export function stepCombat(state) {
 
   separate(list, awakeN, dt);
   updateThreat(state, list);
+  updateDread(state, list);
 }
 
 /**
@@ -597,6 +677,16 @@ function stepEnemy(state, e, dt, dx, dy, d2, sees) {
   e.t += dt;
   const st = e.st;
 
+  if (st === ST_FLEE) {
+    stepFlee(state, e, dt);
+    return;
+  }
+  if (st === ST_FEED) {
+    // Woken over its kill: it drops the meal and comes for the player.
+    e.st = /** @type {EnemyState} */ (ST_CHASE);
+    e.t = 0;
+    return;
+  }
   if (st === ST_WIND) {
     faceToward(e, dx, dy, dt, 0.5);
     if (e.t >= stats.windUp) {
@@ -606,7 +696,15 @@ function stepEnemy(state, e, dt, dx, dy, d2, sees) {
       // edge, and a player who has already stepped out of it is missed — which is what makes the
       // long telegraph of a wraith a thing you can answer by moving.
       const reach = stats.reach + PLAYER.RADIUS;
-      if (d2 <= reach * reach && sees) damagePlayer(state, e);
+      if (d2 <= reach * reach && sees) {
+        // The Pilferer's blow takes the torch instead of health (§4.13) — unless it is already
+        // gone, or the player is inside the invulnerability a hit just bought them.
+        if (e.kind === 'thief' && state.run.torchStolen !== true) {
+          if (!(state.run.iframes > 0)) stealTorch(state, e);
+        } else {
+          damagePlayer(state, e);
+        }
+      }
     }
     return;
   }
@@ -649,6 +747,12 @@ function stepEnemy(state, e, dt, dx, dy, d2, sees) {
   }
 
   // ── chase ──
+  // A creature holding the torch never closes with the player again: whatever knocked it out of
+  // its run (a stagger, a lost sight-line), it goes back to running.
+  if (e.carry === true) {
+    startFlee(e);
+    return;
+  }
   const reach = stats.reach + PLAYER.RADIUS;
   if (sees && d2 <= reach * reach && e.cool <= 0) {
     e.st = /** @type {EnemyState} */ (ST_WIND);
@@ -676,57 +780,6 @@ function stepEnemy(state, e, dt, dx, dy, d2, sees) {
   const gain = sees && dPlayer < stop ? 0 : 1;
   if (gain === 0) return;
   moveEnemy(state, e, (tx / d) * stats.speed, (ty / d) * stats.speed, dt);
-}
-
-/**
- * Move an enemy through the maze with wall sliding, and advance its gait phase by the distance it
- * actually covered (the same rule the player's head bob follows, so a monster pressed against a
- * wall stops walking on the spot).
- * @param {SimState} state
- * @param {Enemy} e
- * @param {number} vx tiles/second
- * @param {number} vy tiles/second
- * @param {number} dt
- * @returns {void}
- */
-function moveEnemy(state, e, vx, vy, dt) {
-  const level = state.levelData;
-  if (level === null) return;
-  const maze = level.maze;
-  _move[0] = e.x;
-  _move[1] = e.y;
-  _move[2] = vx * dt;
-  _move[3] = vy * dt;
-  _move[4] = enemyStats(e.kind).radius;
-  moveCircleInto(maze.tiles, maze.width, maze.height, _move);
-  const mx = _move[0] - e.x;
-  const my = _move[1] - e.y;
-  e.x = _move[0];
-  e.y = _move[1];
-  const moved = Math.sqrt(mx * mx + my * my);
-  if (moved > 0) {
-    const a = e.anim + moved * (TAU / BOB.STRIDE_TILES);
-    e.anim = a % TAU;
-  }
-}
-
-/**
- * Ease an enemy's facing toward a direction.
- * @param {Enemy} e
- * @param {number} dx
- * @param {number} dy
- * @param {number} dt
- * @param {number} scale 0..1 fraction of the full turn rate
- * @returns {void}
- */
-function faceToward(e, dx, dy, dt, scale) {
-  if (dx === 0 && dy === 0) return;
-  const want = Math.atan2(dy, dx);
-  const err = angleDiff(e.angle, want);
-  const rate = PLAYER.TURN_SPEED * scale * dt;
-  if (err > rate) e.angle = wrapAngle(e.angle + rate);
-  else if (err < -rate) e.angle = wrapAngle(e.angle - rate);
-  else e.angle = want;
 }
 
 /**
@@ -790,59 +843,6 @@ function updateThreat(state, list) {
   state.derived.threat = d >= range ? 0 : 1 - d / range;
 }
 
-// ─── Shared primitives ───────────────────────────────────────────────────────────────────────
-
-/**
- * `sim.js`'s line-of-sight, called through a lazy binding.
- *
- * `sim.js` imports this module (it calls `stepCombat`), so importing `sim.js` back would be a cycle.
- * The two functions this file needs from it are installed by `sim.js` at module load instead —
- * which keeps the dependency edge one-way (`sim.js → combat.js`) and keeps the collision and
- * sight rules **literally the same code** the player obeys, rather than a second copy that could
- * drift.
- * @type {((tiles:Uint8Array, w:number, h:number, x0:number, y0:number, x1:number, y1:number) => boolean)|null}
- */
-let losFn = null;
-
-/** @type {((tiles:Uint8Array, w:number, h:number, io:Float64Array) => number)|null} */
-let moveFn = null;
-
-/**
- * Install the sim's collision and sight primitives. Called once, by `sim.js`, at module load.
- * @param {(tiles:Uint8Array, w:number, h:number, x0:number, y0:number, x1:number, y1:number) => boolean} los
- * @param {(tiles:Uint8Array, w:number, h:number, io:Float64Array) => number} move
- * @returns {void}
- */
-export function installPrimitives(los, move) {
-  losFn = los;
-  moveFn = move;
-}
-
-/**
- * Line of sight between two world points, through the sim's own DDA.
- * @param {import('../core/types.js').Maze} maze
- * @param {number} x0 @param {number} y0 @param {number} x1 @param {number} y1
- * @returns {boolean}
- */
-function seesPoint(maze, x0, y0, x1, y1) {
-  if (losFn === null) return true;
-  return losFn(maze.tiles, maze.width, maze.height, x0, y0, x1, y1);
-}
-
-/**
- * Circle-vs-tile movement through the sim's own solver.
- * @param {Uint8Array} tiles @param {number} w @param {number} h @param {Float64Array} io
- * @returns {number}
- */
-function moveCircleInto(tiles, w, h, io) {
-  if (moveFn === null) {
-    io[0] += io[2];
-    io[1] += io[3];
-    return 0;
-  }
-  return moveFn(tiles, w, h, io);
-}
-
 // ─── Level / run lifecycle ───────────────────────────────────────────────────────────────────
 
 /**
@@ -860,6 +860,9 @@ export function resetLevelCombat(state) {
   }
   state.run.iframes = 0;
   state.derived.threat = 0;
+  // The Deep wave (§4.13): a new floor hands the torch back, and nothing is near yet.
+  state.run.torchStolen = false;
+  state.derived.dread = 0;
 }
 
 /**
@@ -874,6 +877,7 @@ export function resetRunCombat(state) {
   run.hp = run.hpMax;
   run.kills = 0;
   run.iframes = 0;
+  run.picks = 0;
   resetLevelCombat(state);
   ensureEnemies(state, 0);
 }

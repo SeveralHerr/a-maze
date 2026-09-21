@@ -33,7 +33,8 @@ import { createRng, randomSeed } from './core/rng.js';
 
 import { createStore } from './state/store.js';
 import { createInitialState, reducer } from './state/game.js';
-import { AUTO, COMBAT, UNLOCKS, WORLD, levelParams } from './state/balance.js';
+import { AUTO, COMBAT, UNLOCKS, WORLD, deepParams, levelParams } from './state/balance.js';
+import { createDeepFx } from './deep-fx.js';
 import { clearRun, loadPersist, loadRun, savePersist, saveRun } from './state/save.js';
 import { snapshotCheckpoint, snapshotMidLevel, summarizeRunSave } from './state/runsave.js';
 import { createAutopilot } from './state/autopilot.js';
@@ -147,6 +148,7 @@ const NO_ITEMS = /** @type {import('./core/types.js').Item[]} */ ([]);
 const NO_TORCHES = /** @type {import('./core/types.js').Torch[]} */ ([]);
 const NO_MARKS = /** @type {import('./core/types.js').ChalkMark[]} */ ([]);
 const NO_ENEMIES = /** @type {any[]} */ ([]);
+const NO_BREAKS = /** @type {number[]} */ ([]);
 
 /** Notices for the unlocks wave (§4.9). Title case, like every other HUD notice. */
 const NOTICE_EMBER = 'The Ember Rekindles';
@@ -633,7 +635,11 @@ function boot() {
     const seed =
       salt === undefined && resumeMazeSeed !== null ? resumeMazeSeed : (seedForLevel(st.seed, level) + (salt || 0)) >>> 0;
     resumeMazeSeed = null;
-    mazeClient.build(levelParams(level), seed).then(
+    // New Descent floors are stamped with the Deep wave's features (§4.13). The block is added
+    // HERE and only in `'combat'`, so a Classic Descent build is handed byte-identical params and
+    // `src/maze/deep.js` is never reached.
+    const params = st.mode === 'combat' ? { ...levelParams(level), deep: deepParams(level) } : levelParams(level);
+    mazeClient.build(params, seed).then(
       (data) => {
         if (token !== buildToken) return; // a newer request superseded this one
         if (store.getState().phase !== 'loading') return; // the player left the loading screen
@@ -685,6 +691,15 @@ function boot() {
   /** RNG for particle bursts; seeded so a replayed run produces the same sparkles. */
   const fxRng = createRng(0x5a4c17);
 
+  /** The Deep wave's effects, notices and darkness (ARCHITECTURE.md §4.13). */
+  const deepFx = createDeepFx({
+    particles: raycaster.particles,
+    hud,
+    rand: fxRng.next,
+    worldFlash,
+    isTouch: () => input.isTouch,
+  });
+
   /**
    * 1 the instant a blow lands on the player, decaying to 0 (New Descent, §4.11).
    *
@@ -714,6 +729,8 @@ function boot() {
 
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
+      // The Deep wave's events (§4.13) live in `deep-fx.js`; a `true` means it was wholly theirs.
+      if (deepFx.route(ev, state)) continue;
       switch (ev.type) {
         case 'pickup': {
           if (ev.kind === 'map') {
@@ -1511,13 +1528,17 @@ function boot() {
     // there and the enemy pass and the weapon pass return on their first line.
     const foes = /** @type {any} */ (state).enemies;
     renderView.enemies = inRun && Array.isArray(foes) ? foes : NO_ENEMIES;
+    // Walls broken on this floor (§4.13): the renderer resyncs its indexes when the length moves.
+    const breaks = /** @type {any} */ (state).breaks;
+    /** @type {any} */ (renderView).breaks = inRun && Array.isArray(breaks) ? breaks : NO_BREAKS;
     renderView.weapon = inRun && /** @type {any} */ (state).mode === 'combat' ? weaponView(state) : null;
 
     // Torch strength drives the light radius (§4.5). The exponent keeps the dungeon readable for
     // most of the level and then closes in hard over the last fifth, which is where the tension is.
     const run = state.run;
     const fuelFrac = run.fuelMax > 0 ? clamp01(run.fuel / run.fuelMax) : 1;
-    renderView.light = state.phase === 'title' ? 0.85 : Math.pow(fuelFrac, 0.65);
+    // …and a Pilferer holding the torch takes most of it away, eased so the dark arrives (§4.13).
+    renderView.light = state.phase === 'title' ? 0.85 : Math.pow(fuelFrac, 0.65) * deepFx.lightScale(state, frameDt);
 
     syncTileset(state.phase === 'title' ? 1 : state.level);
     raycaster.render(renderView);
@@ -1556,7 +1577,7 @@ function boot() {
     }
 
     postOpts.scanlines = state.settings.scanlines;
-    postOpts.vignette = 0.52 + 0.34 * (1 - renderView.light);
+    postOpts.vignette = Math.min(0.98, 0.52 + 0.34 * (1 - renderView.light) + deepFx.dreadVignette(state, reduced));
     postOpts.lowFuelPulse = pulse > hurt ? pulse : hurt;
     postOpts.iris = iris;
     post.set(postOpts);

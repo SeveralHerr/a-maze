@@ -37,10 +37,11 @@
 
 import { createLogger } from '../core/log.js';
 import { TILE } from '../maze/constants.js';
-import { applyMid, sanitizeRunSave } from './runsave.js';
+import { applyMid, sanitizeRunSave, tileHash } from './runsave.js';
 import { resetLevelCombat, resetRunCombat, spawnEnemies } from './combat.js';
 import {
   BOB,
+  DEEP,
   SETTING_KEYS,
   SIM,
   coerceMode,
@@ -93,7 +94,7 @@ const log = createLogger('state');
  * escapes the synchronous reducer call.
  * @type {SimInput}
  */
-const _input = { moveX: 0, moveY: 0, turn: 0, lookDX: 0, chalk: false, attack: false, attackHeld: false, auto: false };
+const _input = { moveX: 0, moveY: 0, turn: 0, lookDX: 0, chalk: false, attack: false, attackHeld: false, dig: false, auto: false };
 
 /**
  * Phases from which `newGame` is honoured. See the phase-machine note in the file header.
@@ -183,6 +184,9 @@ export function createInitialState(settings, best, progress, profiles) {
       hpMax: 0,
       kills: 0,
       iframes: 0,
+      // The Deep wave (§4.13): pickaxes held, and whether a Pilferer has the torch.
+      picks: 0,
+      torchStolen: false,
       // No level is loaded yet, so there is no scroll to find; `levelReady` sets it (§4.8).
       mapFound: true,
       // Unlocks wave (§4.9): chalk charges left, siphon reserve, and this level's ember spent.
@@ -196,11 +200,12 @@ export function createInitialState(settings, best, progress, profiles) {
     },
     best: sanitizedBest,
     settings: sanitizeSettings(settings),
-    derived: { exitDist: Infinity, nearExit: 0, lowFuel: false, scrollSense: 0, threat: 0 },
+    derived: { exitDist: Infinity, nearExit: 0, lowFuel: false, scrollSense: 0, threat: 0, dread: 0 },
     progress: sanitizedProgress,
     perks: computePerks(sanitizedProgress.ranks),
     offer: { open: false, level: 0, ids: [] },
     marks: [],
+    breaks: [],
     events: [],
     // Non-contract simulation scratch — see SimScratch in sim.js.
     sim: createSimScratch(),
@@ -329,6 +334,7 @@ function readInput(src) {
     _input.chalk = false;
     _input.attack = false;
     _input.attackHeld = false;
+    _input.dig = false;
     return _input;
   }
   const f = /** @type {Record<string, unknown>} */ (src);
@@ -357,6 +363,7 @@ function readInput(src) {
   _input.chalk = hasSet && pressed.has('chalk') === true;
   _input.attack = hasSet && pressed.has('attack') === true;
   _input.attackHeld = f.attackHeld === true;
+  _input.dig = hasSet && pressed.has('dig') === true;
   return _input;
 }
 
@@ -451,6 +458,9 @@ function applyContinueRun(state, rawSave) {
   run.totalTime = save.totals.totalTime;
   run.distance = save.totals.distance;
   run.bestCombo = save.totals.bestCombo;
+  // Pickaxes are carried between floors (§4.13), so they travel with the run's totals. Only New
+  // Descent has them, and never more than a player can hold: a save is a string in their browser.
+  run.picks = state.mode === 'combat' ? Math.min(DEEP.MAX_PICKS, save.totals.picks) : 0;
   state.sim.runBestScore = save.runBest;
   state.sim.resume = save;
   setPhase(state, 'loading');
@@ -554,7 +564,7 @@ function isLevelData(data) {
     const it = d.items[i];
     if (it === null || typeof it !== 'object') return false;
     if (!Number.isFinite(it.x) || !Number.isFinite(it.y)) return false;
-    if (it.kind !== 'gem' && it.kind !== 'oil' && it.kind !== 'map') return false;
+    if (it.kind !== 'gem' && it.kind !== 'oil' && it.kind !== 'map' && it.kind !== 'pick') return false;
   }
   for (let i = 0; i < d.torches.length; i++) {
     const t = d.torches[i];
@@ -622,6 +632,10 @@ function applyLevelReady(state, data) {
   // A 257×257 level needs 66 kB of it, so it comes from a pool rather than the allocator.
   state.explored = allocExplored(state, maze.width * maze.height);
   resetSimScratch(state.sim);
+  // The floor as BUILT, fingerprinted before anything can break a wall (§4.13): a mid-level save
+  // must name the level the generator made, not the one the pickaxe has since edited. O(tiles),
+  // once per level, beside the other once-per-level passes.
+  state.sim.tileHash = tileHash(maze.tiles);
   // Once per level, never per step: a level carries up to ~820 items (ARCHITECTURE.md §4.2).
   buildItemGrid(state);
 
@@ -749,6 +763,9 @@ function closeOffer(state) {
  */
 function clearMarks(state) {
   if (!Array.isArray(state.marks) || state.marks.length > 0) state.marks = [];
+  // …and the floor's broken walls (§4.13), under exactly the same identity rule: the renderer and
+  // the map key their resync on this array, so a new floor must never look like more of the old one.
+  if (!Array.isArray(state.breaks) || state.breaks.length > 0) state.breaks = [];
 }
 
 /**
