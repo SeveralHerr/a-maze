@@ -28,13 +28,15 @@ import { createRng } from '../../core/rng.js';
 import { C, RAMPS, ramp } from '../palette.js';
 import {
   AREA,
-  MASK,
-  SIZE,
+  bedToneT,
+  faceFloorT,
   fbmChunky,
   h01,
+  MASK,
   put,
   rampPickChunky,
   rampPickFlat,
+  SIZE,
   vnoise,
 } from '../textures.js';
 
@@ -59,7 +61,15 @@ const PLASTER = ramp('ossSandDeep', 'ossPlasterShadow', 'ossPlasterDark', 'ossPl
 
 /** Course boundaries shared by every wall variant; slid 8 rows so row 32 is inside a face. */
 const COURSES = Int32Array.of(8, 24, 40, 56, 72);
-const MORTAR = 3;
+/**
+ * Bed/head joint width in texels.
+ *
+ * TWO of a 16-texel course (12.5 %), matching the reference plate's masonry and the Old Keep's
+ * `BED`. At three, plus the two shadow rows this painter used to floor onto the bed's own tones,
+ * the contiguous dark band between two faces reached five texels of sixteen (31 %) and the wall
+ * read as light tiles floating on a black mesh rather than as coursed stone.
+ */
+const MORTAR = 2;
 
 /** 1 = mortar/background texel, 0 = block face. Shared scratch, painting is sequential. */
 const mask = new Uint8Array(AREA);
@@ -95,9 +105,13 @@ function paintSandBlock(buf, bx, by, bw, bh, seed, rng) {
       t += (vnoise(gx & ~1, (gy & MASK) * 4, 16, seed ^ 0x5a17) - 0.5) * 0.2;
       if (y === 0 || x === 0) t += 0.26 * bevel;
       else if (y === 1 || x === 1) t += 0.11 * bevel;
-      if (y >= fh - 2 || x >= fw - 2) t -= 0.17;
-      if (y === fh - 1 || x === fw - 1) t -= 0.12;
-      put(buf, gx, gy, rampPickFlat(SAND, t));
+      // ONE shadow row, and a floor above the joint grid (`faceFloorT`). Two rows at -0.17 then
+      // -0.29, with nothing stopping a dark block's face reaching the bed's own tones, made the
+      // contiguous dark band between two courses five texels of sixteen: the wall read as light
+      // tiles floating on a black mesh rather than as coursed stone. See `textures.js`.
+      if (y === fh - 1 || x === fw - 1) t -= 0.11;
+      const lo = faceFloorT(SAND);
+      put(buf, gx, gy, rampPickFlat(SAND, t < lo ? lo : t));
       mask[((gy & MASK) << 6) | (gx & MASK)] = 0;
     }
   }
@@ -215,7 +229,10 @@ function paintMasonry(seed, edge, rng, cracks, chips) {
   for (let y = 0; y < SIZE; y++) {
     for (let x = 0; x < SIZE; x++) {
       const n = fbmChunky(x, y, edge ^ 0x9a11);
-      buf[(y << 6) | x] = rampPickChunky(SAND, 0.02 + n * 0.2, x, y);
+      // Steps 1-2 of the ramp, undithered: at the bottom two steps a joint is only a handful of
+      // luminance units above the fog colour, so it crushed into the fog several tiles before the
+      // faces did and the corridor became light patches on black. See `bedToneT`.
+      buf[(y << 6) | x] = rampPickFlat(SAND, bedToneT(SAND, n));
       mask[(y << 6) | x] = 1;
     }
   }

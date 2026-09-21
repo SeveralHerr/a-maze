@@ -1,0 +1,49 @@
+// The type-check contract for src/ui. Every file in this module opens with `// @ts-check`; this
+// is what makes that marker mean something (`src/ui/typecheck.test.mjs` runs it as part of
+// `npm test`, and `npx tsc -p src/ui` runs it by hand).
+//
+// `files` is the list this MODULE owns, not a glob: a diagnostic reported in a file outside it —
+// `src/core/types.js`, for instance — is not this module's to fix, and a gate that goes red for
+// someone else's edit is a gate that gets ignored. The audio builder added `audio.js` and its
+// `audio/` submodules to this list once they type-checked clean, so `// @ts-check` now means
+// something in every file src/ui ships. `typecheck.test.mjs`
+// filters on exactly this list.
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    // Not `strict`: the codebase is JSDoc-annotated JavaScript, not TypeScript, and strict null
+    // checks over it would report thousands of "possibly null" on values the runtime guards. What
+    // is being enforced here is that the ANNOTATIONS agree with the code — wrong argument counts,
+    // wrong literal types, missing properties.
+    "strict": false,
+    "skipLibCheck": true,
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022", "DOM"],
+    "types": []
+  },
+  "files": [
+    "audio.js",
+    "audio/constants.js",
+    "audio/cues.js",
+    "audio/cues-combat.js",
+    "audio/events.js",
+    "audio/graph.js",
+    "audio/music.js",
+    "audio/rooms.js",
+    "audio/synth.js",
+    "audio/voices.js",
+    "audio/webaudio.js",
+    "font.js",
+    "format.js",
+    "pixels.js",
+    "map.js",
+    "hud.js",
+    "menus.js",
+    "preview.js",
+    "preview-nav.js"
+  ]
+}

@@ -444,6 +444,15 @@ const CONFIRM_NOTE_RUN = 'YOUR RUN ENDS HERE';
  * @typedef {{id:string, name:string, group:string, max:number, costs:ReadonlyArray<number>, ranks:ReadonlyArray<string>, blurb:string}} UnlockInfo
  */
 
+/**
+ * One unlock as a CALLER supplies it. Everything {@link sanitizeUnlocks} can derive or default is
+ * optional on the way in — `max` is `min(costs.length, ranks.length)`, `group` and `blurb` default
+ * to `''`. `src/state/balance.js` happens to supply all three; a preview harness or a test fixture
+ * need not, and typing the option as the sanitised `UnlockInfo` made every such caller a type
+ * error against a function whose whole job is to accept `unknown`.
+ * @typedef {{id:string, name:string, group?:string, max?:number, costs:ReadonlyArray<number>, ranks:ReadonlyArray<string>, blurb?:string}} UnlockEntry
+ */
+
 /** Most unlocks the Shrine lists (its rows plus Back must fit `MAX_ROWS`). */
 const MAX_SHRINE_ROWS = 15;
 
@@ -550,18 +559,18 @@ const WORDMARK_ROWS = Object.freeze([
   '.......##...####........................####.......####.......####............##...####...................####..........####.............',
   '......##....####...........######.......####.......####.......####...........##....####..................####...........####.......##....',
   '......##.....####.........#########.....####.......####.......####...........##.....####.............##########.........##############...',
-  '......#......####........###########....####.......####.......####...........#......####.............##########.........##############...',
-  '.....############.........#########.....####.......####.......####..........############..............#####.............####.......##....',
-  '.....#############......................####.......####.......####..........#############.............####..............####.............',
-  '....##........####......................####.......####.......####.........##........####............#####........#.....####.............',
-  '....##........####......................####.......####.......####.........##........####...........#####.........#.....####.............',
-  '....##........####......................####.......####.......####.........##........####..........#####..........#.....####...........#.',
-  '...##.........#####.....................####.......####.......####........##.........#####.........####...........#.....####...........#.',
-  '...##..........####.....................####.......####.......####........##..........####........#################.....####...........#.',
-  '...##..........####.....................####.......####.......####........##..........####........#################.....####..........##.',
-  '.####.........#######...................#####......#####......#####.....####.........#######......#################.....#################',
-  '######........#######..................#######....#######....#######...######........#######......################......#################',
-  '..##............###......................###........###........###.......##............###...............................................',
+  '......#......####........###########....####........##........####...........#......####.............##########.........##############...',
+  '.....############.........#########.....####..................####..........############..............#####.............####.......##....',
+  '.....#############......................####..................####..........#############.............####..............####.............',
+  '....##........####......................####..................####.........##........####............#####........#.....####.............',
+  '....##........####......................####..................####.........##........####...........#####.........#.....####.............',
+  '....##........####......................####..................####.........##........####..........#####..........#.....####...........#.',
+  '...##.........#####.....................####..................####........##.........#####.........####...........#.....####...........#.',
+  '...##..........####.....................####..................####........##..........####........#################.....####...........#.',
+  '...##..........####.....................####..................####........##..........####........#################.....####..........##.',
+  '.####.........#######...................#####.................#####.....####.........#######......#################.....#################',
+  '######........#######..................#######...............#######...######........#######......################......#################',
+  '..##............###......................###...................###.......##............###...............................................',
 ]);
 
 /**
@@ -985,7 +994,7 @@ const PICK_PALETTE = Object.freeze([
  * @property {(type:'uiMove'|'uiConfirm'|'uiBack'|'uiDeny') => void} [onUiSound]
  * @property {(id:string) => void} [onBuy]        buy the next rank of an unlock at the Shrine (§4.9)
  * @property {(id:string) => void} [onClaimBoon]  claim one of the offered boon's unlocks (§4.9)
- * @property {ReadonlyArray<UnlockInfo>} [unlocks] the catalogue the Shrine and Boon show; main.js
+ * @property {ReadonlyArray<UnlockEntry>} [unlocks] the catalogue the Shrine and Boon show; main.js
  *   passes `UNLOCKS` from `src/state/balance.js`. Omitted, the Shrine is an empty list.
  * @property {ReadonlyArray<ControlHint>} [controls] what the Controls panel lists. The composition
  *   root passes `CONTROL_HINTS` from `src/input/bindings.js` — the module that owns the bindings —
@@ -1086,6 +1095,14 @@ export function createMenus(overlayCanvas, callbacks) {
   let lastPhase = '';
   /** Screen id seen on the previous render. */
   let lastScreen = '';
+  /**
+   * Has a `choice` row's `read(state)` already thrown and been reported?
+   *
+   * The report happens inside `drawOptions`, which runs once per FRAME. Latched so a malformed
+   * settings object costs one log line rather than sixty a second, and reset on every screen
+   * change (`noteScreen`) so the next visit to Options reports afresh.
+   */
+  let choiceReadFailed = false;
   /**
    * The menus' fractional per-frame numbers, as fields of one object: a closure `let` holding a
    * non-integer boxes a new number on every store, which was garbage on every frame (see the same
@@ -1391,6 +1408,8 @@ export function createMenus(overlayCanvas, callbacks) {
     // would draw it moves the new screen's selection rather than being overwritten by it.
     lastScreen = screen.id;
     anim.enterT = 0;
+    // A new screen gets one fresh report out of a throwing `choice` row (see `choiceReadFailed`).
+    choiceReadFailed = false;
     if (indexOwner !== screen.id) {
       // A remembered index only means anything if it was measured against THESE rows (see
       // `savedItems`); otherwise the screen falls back to its own start row.
@@ -2741,8 +2760,7 @@ export function createMenus(overlayCanvas, callbacks) {
 
     const panelW = Math.round(Math.min(m.w - 8 * u, Math.max(90 * u, m.w * 0.56)));
     const headScale = fitScaleAt('Paused', panelW * 0.7, 'display', Math.max(2, u + 1), 1);
-    const itemScale = fitScaleAt('Quit to Title', panelW * 0.8, 'display', Math.min(scaleCap(m, 150), headScale), 1);
-    const rowH = heightAt('display', itemScale) + 5 * u;
+    let itemScale = fitScaleAt('Quit to Title', panelW * 0.8, 'display', Math.min(scaleCap(m, 150), headScale), 1);
     const headH = heightAt('display', headScale);
     const status = statusMemo(state.level, Math.floor(state.run.score));
     const detail = pauseDetailMemo(Math.floor(Math.max(0, state.run.levelTime)), pauseMappedPct);
@@ -2753,7 +2771,20 @@ export function createMenus(overlayCanvas, callbacks) {
     const statusH = heightAt('hud', statusScale);
     // Rows, a hairline, the two status lines, and the same 7u of stone under them that the heading
     // has over it: the status block used to start 1u under the last row and end on the frame.
-    const panelH = headH + 13 * u + rowH * screen.items.length + 4 * u + 2 * statusH + 2 * u + 7 * u;
+    //
+    // …and then the rows come DOWN until the whole panel fits the screen, exactly as the options
+    // list already does. `itemScale` was fitted to the panel's WIDTH only, so on a short window the
+    // panel simply ran off the bottom: at itch.io's own 960×540 embed the seven-row pause panel
+    // measured 552 UI pixels against a 540-pixel surface — its lower frame was cut off and the
+    // "TIME … · MAPPED …" line sat 3 pixels from the screen edge.
+    let rowH = 0;
+    let panelH = 0;
+    for (;;) {
+      rowH = heightAt('display', itemScale) + 5 * u;
+      panelH = headH + 13 * u + rowH * screen.items.length + 4 * u + 2 * statusH + 2 * u + 7 * u;
+      if (panelH <= m.h - 4 * u || itemScale <= 1) break;
+      itemScale--;
+    }
     const px = Math.round(cx - panelW / 2);
     const py = Math.max(2 * u, Math.round((m.h - panelH) / 2)) + panelSlide(enter, u, reduced);
 
@@ -2985,7 +3016,13 @@ export function createMenus(overlayCanvas, callbacks) {
         try {
           current = readFn === undefined ? '' : readFn(state);
         } catch (err) {
-          log.error('choice read failed', err);
+          // LATCHED, because this is a render path: `drawOptions` runs once a FRAME while the
+          // options screen is open, and `log.error` allocates a rest array on every call (and in
+          // `?debug=1` writes a console line too). A malformed settings object would otherwise
+          // cost 60 allocations and 60 console lines a second in the one file whose
+          // `alloc.test.mjs` budget is 256 B/frame. Same shape as font.js's `canvasFailed`.
+          if (!choiceReadFailed) log.error('choice read failed', err);
+          choiceReadFailed = true;
         }
         const cy2 = rowY + Math.round(labelH / 2);
         if (stacked) {
@@ -2995,9 +3032,22 @@ export function createMenus(overlayCanvas, callbacks) {
           const wOfWord = measureAt(word, 'hud', wordSize);
           // The highlight is sized from the word it frames, not from the label's line: a box one
           // label tall around a word drawn a size up let "Corner" spill out of it.
+          const boxLeft = right - wOfWord - 2 * u;
           ctx.fillStyle = withAlpha(COLOR.goldMid, selected ? 0.5 : 0.32);
-          ctx.fillRect(right - wOfWord - 2 * u, cy2 - (wordH >> 1) - u, wOfWord + 4 * u, wordH + 2 * u);
+          ctx.fillRect(boxLeft, cy2 - (wordH >> 1) - u, wOfWord + 4 * u, wordH + 2 * u);
           drawAt(ctx, word, right, cy2, 'hud', wordSize, selected ? 'hud' : 'hudGold', 'right', 'middle');
+          // …and the pips say how many other states there are, in the control column a toggle
+          // fills with its switch. Drawn only when they fit clear of the label: a phone that has
+          // shrunk the panel to its label column keeps the word, which is the readout that matters.
+          if (values.length > 1) {
+            const pip = Math.max(2, u);
+            const w = pipsWidth(values.length, pip);
+            const pipsX = boxLeft - 3 * u - w;
+            const labelEnd = left + measureAt(item.label, 'display', labelScale);
+            if (pipsX >= labelEnd + 2 * u) {
+              drawChoicePips(ctx, pipsX, cy2 - (pip >> 1), values.indexOf(current), values.length, pip, selected);
+            }
+          }
           y += rowH;
           continue;
         }
@@ -4223,6 +4273,34 @@ export function createMenus(overlayCanvas, callbacks) {
   }
 
   /**
+   * A POSITION indicator in the same sockets `drawPips` uses: exactly one pip lit, for "state 2 of
+   * 3" rather than the rank meter's "2 of 5 bought".
+   *
+   * It exists for the stacked (phone) `choice` row, which has room for the live word only. Without
+   * it the Map row read `Map            Corner` — a label and a value, with the control column that
+   * every toggle fills left empty, and nothing on screen saying three states exist or that tapping
+   * cycles them.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} x left edge
+   * @param {number} y top edge
+   * @param {number} at index of the live value (out of range = none lit)
+   * @param {number} count how many values there are
+   * @param {number} pip pip side in UI pixels
+   * @param {boolean} selected is the row under the cursor
+   * @returns {void}
+   */
+  function drawChoicePips(ctx, x, y, at, count, pip, selected) {
+    const gap = Math.max(1, pip >> 1);
+    for (let r = 0; r < count; r++) {
+      const px = x + r * (pip + gap);
+      ctx.fillStyle = COLOR.void;
+      ctx.fillRect(px - 1, y - 1, pip + 2, pip + 2);
+      ctx.fillStyle = r === at ? (selected ? COLOR.goldPale : COLOR.goldLight) : COLOR.ironLight;
+      ctx.fillRect(px, y, pip, pip);
+    }
+  }
+
+  /**
    * A catalogue string wrapped to a width, cached: wrapping allocates, so it is done once per
    * (entry, text, width, scale) rather than per frame.
    * @param {number} key small integer naming the entry and which of its texts (each text, and each
@@ -4230,7 +4308,10 @@ export function createMenus(overlayCanvas, callbacks) {
    * @param {string} text
    * @param {number} width UI px
    * @param {number} scale
-   * @param {'hud'|'display'} [font] defaults to the HUD face
+   * @param {import('./font.js').FontName} [font] defaults to the HUD face. All THREE faces are
+   *   valid here — the prose face `'text'` is what the boon blurbs and the controls copy are set
+   *   in (ARCHITECTURE.md §4.6); typing this `'hud'|'display'` made six real call sites type
+   *   errors that nothing ran to find.
    * @returns {string[]}
    */
   function wrapped(key, text, width, scale, font) {

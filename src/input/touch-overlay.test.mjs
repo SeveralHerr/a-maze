@@ -8,7 +8,57 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createTouchOverlay, DECK, SYS_ROW_MAX_W } from './touch-overlay.js';
+import { STICK_ZONE_FRACTION } from './input.js';
 import { createFakeEnv } from './fake-dom.test-util.mjs';
+
+/**
+ * Pull a pixel length out of a MOUNTED node's inline style. Throws rather than defaulting: a
+ * silently-zero measurement would let a clearance check pass for the wrong reason, which is the
+ * failure mode this whole file exists to avoid.
+ * @param {any} node
+ * @param {RegExp} re  one capture group, the number
+ * @param {string} what
+ * @returns {number}
+ */
+function px(node, re, what) {
+  const hit = re.exec(node.style.cssText);
+  assert.ok(hit, `could not measure ${what} from the mounted node`);
+  return Number(hit[1]);
+}
+
+/**
+ * Width of the mounted system row, measured from its own buttons and its own gap rather than
+ * recomputed from `DECK`.
+ * @param {{bar:any}} m
+ * @returns {number} CSS px
+ */
+function measureSysRow(m) {
+  const gap = px(m.bar, /(?:^|;)gap:(\d+)px/, "the system row's gap");
+  /** @type {any[]} */
+  const buttons = m.bar.childNodes;
+  let w = 0;
+  for (let i = 0; i < buttons.length; i++) {
+    w += px(buttons[i], /(?:^|;)width:(\d+)px/, `system button ${i}`);
+    if (i > 0) w += gap;
+  }
+  return w;
+}
+
+/**
+ * The deck's right padding as a browser would resolve it, for a given `safe-area-inset-right`.
+ * Parsed out of the mounted node, so dropping the `env()` term trips this rather than a player.
+ * @param {{deck:any}} m
+ * @param {number} safeAreaRight  CSS px the device reports for the right inset
+ * @returns {number} CSS px
+ */
+function measureDeckRightPad(m, safeAreaRight) {
+  const inset = px(
+    m.deck,
+    /padding:0 calc\(env\(safe-area-inset-right,\s*0px\)\s*\+\s*(\d+)px\)/,
+    "the deck's right padding",
+  );
+  return inset + safeAreaRight;
+}
 
 /** @param {{onAction?: (a:any) => void}} [opts] */
 function mount(opts) {
@@ -40,7 +90,32 @@ test('mounts one layer with the stick and both buttons', () => {
   assert.ok(m.layer.findByText('MAP'));
   // Ring + knob + the stick's resting mark + the thumb deck.
   assert.equal(m.layer.childNodes.length, 4);
-  assert.equal(m.layer.attributes['aria-hidden'], 'true');
+  m.overlay.destroy();
+});
+
+test('the buttons are exposed to assistive tech; only the stick decoration is hidden', () => {
+  // These are the ONLY controls a phone player has. The layer used to carry aria-hidden="true",
+  // which removed every one of them from the accessibility tree and made the role/aria-label on
+  // each button — and the aria-pressed toggled on AUTO — dead attributes plus a wasted DOM write
+  // per toggle. The module said both things at once; it now says one: decoration is hidden,
+  // controls are controls.
+  const m = mount();
+  assert.equal(m.layer.attributes['aria-hidden'], undefined, 'the deck is not hidden wholesale');
+  const [ring, knob, home] = m.layer.childNodes;
+  for (const [label, node] of /** @type {[string, any][]} */ ([
+    ['the stick ring', ring],
+    ['the thumb knob', knob],
+    ['the resting mark', home],
+  ])) {
+    assert.equal(node.attributes['aria-hidden'], 'true', `${label} is decoration`);
+  }
+  for (const label of ['PAUSE', 'MAP', 'CHALK', 'ATTACK', 'AUTO']) {
+    const btn = m.layer.findByText(label);
+    assert.ok(btn, `${label} exists`);
+    assert.equal(btn.attributes['aria-hidden'], undefined, `${label} is not hidden`);
+    assert.equal(btn.attributes.role, 'button', `${label} announces itself as a button`);
+    assert.equal(btn.attributes['aria-label'], label, `${label} is named`);
+  }
   m.overlay.destroy();
 });
 
@@ -330,20 +405,37 @@ test('the system row clears the virtual stick zone on a phone, both orientations
   // Right-aligned, the row's left edge is `width - inset - rowWidth`. This is asserted rather than
   // eyeballed because the failure is a player pausing the game when they meant to walk — which
   // happens on a real phone, to a real thumb, and never once in a screenshot.
-  const STICK_ZONE_FRACTION = 0.4; // mirrors src/input/input.js
-  for (const [label, width] of /** @type {[string, number][]} */ ([
-    ['the narrowest promised width', DECK.MIN_SAFE_WIDTH],
-    ['portrait 375px (iPhone SE)', 375],
-    ['portrait 390px (iPhone 14)', 390],
-    ['portrait 412px (Pixel)', 412],
-    ['landscape 844px', 844],
+  // `STICK_ZONE_FRACTION` is IMPORTED from input.js, not re-typed: a test that restates the number
+  // it is checking is asserting against itself, and would sail through a retune of the zone.
+  const m = mount();
+  // The row's width and the deck's right padding are likewise MEASURED off the mounted nodes
+  // rather than recomputed from DECK, so a layout change the formula does not know about (a fourth
+  // system button, a different gap, a dropped safe-area term) trips this test.
+  const rowWidth = measureSysRow(m);
+  assert.equal(rowWidth, SYS_ROW_MAX_W, 'the mounted row is as wide as SYS_ROW_MAX_W claims');
+
+  for (const [label, width, safeRight] of /** @type {[string, number, number][]} */ ([
+    ['the narrowest promised width', DECK.MIN_SAFE_WIDTH, 0],
+    ['portrait 375px (iPhone SE)', 375, 0],
+    ['portrait 390px (iPhone 14)', 390, 0],
+    ['portrait 412px (Pixel)', 412, 0],
+    ['landscape 844px', 844, 0],
+    // A notched phone on its side puts the cutout on one edge, and the deck's padding carries an
+    // `env(safe-area-inset-right)` term precisely for it. Without a case here the clearance was
+    // proven only for a device with NO right inset — i.e. not for the iPhone the deck was designed
+    // on. 44px is what iOS reports beside the sensor housing. Portrait stays at 0 deliberately: a
+    // notched phone's right inset is a landscape phenomenon.
+    ['landscape 844px, notch on the right (44px inset)', 844, 44],
+    ['landscape 736px, notch on the right (44px inset)', 736, 44],
   ])) {
-    const rowLeft = width - DECK.INSET - SYS_ROW_MAX_W;
+    const rowLeft = width - measureDeckRightPad(m, safeRight) - rowWidth;
+    const zoneEnd = width * STICK_ZONE_FRACTION;
     assert.ok(
-      rowLeft >= width * STICK_ZONE_FRACTION,
-      `${label}: row starts at ${rowLeft}px, stick zone ends at ${width * STICK_ZONE_FRACTION}px`,
+      rowLeft >= zoneEnd,
+      `${label}: row starts at ${rowLeft}px, stick zone ends at ${zoneEnd}px`,
     );
   }
+  m.overlay.destroy();
   // The floor is a promise about real devices, not an arbitrary number: assert it covers the
   // narrowest phones anyone still plays on, so shrinking it later trips this rather than a player.
   assert.ok(DECK.MIN_SAFE_WIDTH <= 360, 'the promise must cover a 360px Android');

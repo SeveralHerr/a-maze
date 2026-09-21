@@ -12,7 +12,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { readFileSync } from 'node:fs';
+
 import { createAudio, AUDIO } from './audio.js';
+// Tests may cross module lines (ARCHITECTURE.md §2 — the same exemption `src/state`'s perf and
+// feasibility tests use to build real mazes). The RUNTIME rule is untouched: audio.js still imports
+// `src/core` only. This import exists so the constants audio.js documents as "mirrors balance.js"
+// are ASSERTED against balance.js instead of against a second hand-copied literal.
+import { FUEL, PLAYER } from '../state/balance.js';
 
 // ══════════════════════════════════════════════════════════════════════════════════════════════
 // Fake WebAudio
@@ -356,10 +363,14 @@ test('no WebAudio at all: every method is a silent no-op and nothing throws', ()
   audio.playUi('confirm');
   audio.suspend();
   audio.resume();
+  // A platform without WebAudio is not a failure of this module and `stats()` must not report it as
+  // one: a log that cannot tell "no WebAudio here" from "audio crashed" turns every locked-down
+  // browser into a bug report.
+  assert.equal(audio.stats().state, 'absent', 'no WebAudio reads as absent, not failed');
   audio.dispose();
   audio.dispose();
   assert.equal(audio.stats().voices, 0);
-  assert.equal(audio.stats().state, 'failed');
+  assert.equal(audio.stats().state, 'disposed', 'a disposed engine says so');
 });
 
 test('createAudio with no options at all is safe in Node (no AudioContext global)', () => {
@@ -1269,31 +1280,120 @@ test('pausing from a menu does not double the back blip either', () => {
 // Event coverage
 // ══════════════════════════════════════════════════════════════════════════════════════════════
 
+/**
+ * The `GameEvent` type literals in the binding contract (`src/core/types.js`, mirrored in
+ * ARCHITECTURE.md §3), read out of the file rather than copied into this one.
+ *
+ * WHY parsed and not listed: the assertion this replaces built a ten-element array and then pinned
+ * it with `assert.equal(union.length, 10, 'the union has ten members')`. The union had grown to
+ * seventeen. The one gate whose entire job was to stop a GameEvent going silently inaudible was
+ * asserting its own staleness, and eight event types — the whole New Descent combat vocabulary
+ * plus chalk, ember and unlock — shipped with no coverage at all. A list that has to be edited by
+ * hand to keep working will not be.
+ * @returns {string[]}
+ */
+function contractEventTypes() {
+  const src = readFileSync(new URL('../core/types.js', import.meta.url), 'utf8');
+  const end = src.indexOf('} GameEvent');
+  assert.ok(end > 0, 'src/core/types.js declares a GameEvent typedef');
+  const start = src.lastIndexOf('@typedef {', end);
+  assert.ok(start > 0 && start < end, 'the GameEvent typedef has a beginning');
+  const block = src.slice(start, end);
+  const types = [...new Set([...block.matchAll(/type:'([A-Za-z]+)'/g)].map((m) => m[1]))];
+  // A regex that silently matched nothing would make every assertion below vacuous — a green gate
+  // that has never been red. This is a floor, not a pin: it does not need editing when a type is
+  // added, and it fails loudly if the typedef is ever reformatted out from under it.
+  assert.ok(types.length >= 10, `parsed the GameEvent union (${types.length} members)`);
+  return types;
+}
+
+/**
+ * The event types `src/ui/audio/events.js` actually has a `case` for, read out of the router.
+ * @returns {string[]}
+ */
+function routedEventTypes() {
+  const src = readFileSync(new URL('./audio/events.js', import.meta.url), 'utf8');
+  const types = [...new Set([...src.matchAll(/^\s+case '([A-Za-z]+)':/gm)].map((m) => m[1]))];
+  assert.ok(types.length >= 10, `parsed the router's switch (${types.length} cases)`);
+  return types;
+}
+
+/**
+ * One representative event per type. Asserted below to cover the contract and the router exactly,
+ * so adding a type to either without adding a sample here fails rather than skipping silently.
+ */
+const EVENT_SAMPLES = {
+  footstep: { type: 'footstep', foot: 0 },
+  bump: { type: 'bump', strength: 0.7 },
+  pickup: { type: 'pickup', kind: 'gem', x: 1, y: 1, value: 100 },
+  levelStart: { type: 'levelStart', level: 3 },
+  levelComplete: { type: 'levelComplete', level: 3, bonus: 900 },
+  lowFuel: { type: 'lowFuel' },
+  gameOver: { type: 'gameOver', score: 1200, newBest: false, cause: 'torch' },
+  phase: { type: 'phase', from: 'playing', to: 'paused' },
+  uiMove: { type: 'uiMove' },
+  uiConfirm: { type: 'uiConfirm' },
+  chalk: { type: 'chalk', ok: true, x: 1, y: 1 },
+  ember: { type: 'ember', seconds: 8 },
+  unlock: { type: 'unlock', id: 'chalk', rank: 1, boon: false },
+  swing: { type: 'swing', hit: false },
+  enemyHit: { type: 'enemyHit', kind: 'crawler', x: 2, y: 1, damage: 1, killed: false },
+  playerHit: { type: 'playerHit', kind: 'wraith', damage: 1, x: 2, y: 1 },
+  enemyWake: { type: 'enemyWake', kind: 'crawler', x: 3, y: 1 },
+  enemyWind: { type: 'enemyWind', kind: 'wraith', x: 3, y: 1 },
+};
+
+/**
+ * Cases the router voices that the contract does not declare — **empty, and it should stay that
+ * way**. It held `enemyWind` while that event was emitted by `src/state/combat.js`, counted by
+ * `tools/verify.mjs` and handled here but declared nowhere; the integrator added it to the
+ * `GameEvent` union in `src/core/types.js` and to ARCHITECTURE.md §3, so the allowance is gone and
+ * the real gate below now covers it. The mechanism stays because it is the escape hatch a builder
+ * needs when they are not allowed to edit `src/core` — but an entry here is a debt, not a fix.
+ */
+const KNOWN_UNDECLARED = new Set();
+
+test('every GameEvent type in the contract has a case in the router', () => {
+  const contract = contractEventTypes();
+  const routed = new Set(routedEventTypes());
+  const silentTypes = contract.filter((t) => !routed.has(t));
+  assert.deepEqual(
+    silentTypes,
+    [],
+    `declared in src/core/types.js but not voiced by src/ui/audio/events.js: ${silentTypes.join(', ')}`,
+  );
+
+  const undeclared = [...routed].filter((t) => !contract.includes(t) && !KNOWN_UNDECLARED.has(t));
+  assert.deepEqual(
+    undeclared,
+    [],
+    `voiced by audio but not declared in the GameEvent contract: ${undeclared.join(', ')}`,
+  );
+});
+
 test('every GameEvent type in the contract is audible', () => {
-  // The ten shapes of ARCHITECTURE.md §3's GameEvent union. A new type added to core/types.js
-  // without a case here would otherwise go silently inaudible.
-  const union = [
-    { type: 'footstep', foot: 0 },
-    { type: 'bump', strength: 0.7 },
-    { type: 'pickup', kind: 'gem', x: 1, y: 1, value: 100 },
-    { type: 'levelStart', level: 3 },
-    { type: 'levelComplete', level: 3, bonus: 900 },
-    { type: 'lowFuel' },
-    { type: 'gameOver', score: 1200, newBest: false },
-    { type: 'phase', from: 'playing', to: 'paused' },
-    { type: 'uiMove' },
-    { type: 'uiConfirm' },
-  ];
-  assert.equal(union.length, 10, 'the union has ten members');
-  for (const ev of union) {
+  const contract = contractEventTypes();
+  const routed = routedEventTypes();
+  const everyType = [...new Set([...contract, ...routed])].sort();
+  // The sample table has to cover BOTH sides exactly: a type added to the contract or to the
+  // router with no sample here would otherwise be counted as covered while never being played.
+  assert.deepEqual(
+    Object.keys(EVENT_SAMPLES).sort(),
+    everyType,
+    'EVENT_SAMPLES must name exactly the union of the contract and the router',
+  );
+
+  for (const type of everyType) {
     const { ctx, audio } = makeAudio();
     audio.unlock();
     const before = ctx.nodes.length;
-    audio.handle([ev], makeState());
+    audio.handle([EVENT_SAMPLES[type]], makeState());
     assert.ok(
       ctx.nodes.length > before,
-      `'${ev.type}' scheduled nothing at all — it is inaudible in the shipped game`,
+      `'${type}' scheduled nothing at all — it is inaudible in the shipped game`,
     );
+    assert.equal(audio.stats().failures, 0, `'${type}' threw on its way to the speakers`);
+    assert.equal(audio.stats().dropped, 0, `'${type}' could not get a voice on an empty pool`);
   }
 });
 
@@ -1517,10 +1617,26 @@ test('beating your own record sounds different from a bad run', () => {
   );
 });
 
+test('the mirrored balance constants are asserted against balance.js, not hand-copied', () => {
+  // A mirror nothing compares is a comment. BOTH of these had drifted in the shipped tree:
+  // FUEL.LOW_FRACTION was retuned 0.25 -> 0.35 while audio.js kept 0.25, so `derived.lowFuel` armed
+  // the beat at 35 % of the tank while the urgency curve still measured against 25 % and sat pinned
+  // at its slowest for the first third of the warning. The assertion this replaces
+  // (`assert.equal(AUDIO.HEART.lowFraction, 0.25)`) pinned audio's own copy and could not see it —
+  // it is the exact shape of gate CLAUDE.md warns about, green against a bug that was already there.
+  assert.equal(
+    AUDIO.HEART.lowFraction,
+    FUEL.LOW_FRACTION,
+    'the heartbeat urgency curve must be measured against the fraction the sim arms it at',
+  );
+  assert.equal(
+    AUDIO.STEP_SPEED.max,
+    PLAYER.WALK_SPEED,
+    'a full stride is the loudest step: the top of the footstep gain ramp is the walk speed',
+  );
+});
+
 test('the heartbeat urgency curve is measured against the mirrored low-fuel fraction', () => {
-  // AUDIO.HEART.lowFraction mirrors balance.js FUEL.LOW_FRACTION; if it is ever edited on its own
-  // the beat reaches maximum urgency at the wrong tank level.
-  assert.equal(AUDIO.HEART.lowFraction, 0.25);
   const { ctx, audio } = makeAudio();
   audio.unlock();
   const state = makeState();
@@ -1997,4 +2113,238 @@ test('a steal storm keeps the retire ring bounded and reaps it completely', () =
   }
   assert.equal(stillConnected(), 0);
   assert.ok(audio.stats().stolen > 100, 'the storm really did steal');
+});
+
+// ══════════════════════════════════════════════════════════════════════════════════════════════
+// Round 4: the New Descent cue vocabulary (§4.11) and the §4.9 cues
+//
+// These eight cues shipped with no unit coverage at all, in a module nobody can check by ear. The
+// gate that was supposed to catch that — "every GameEvent type in the contract is audible" — was
+// frozen at a ten-member union and asserted its own staleness, so eight of eighteen event types
+// went to production unheard and untested. Below: the distinctions the design actually promises,
+// each one asserted against what the engine schedules.
+// ══════════════════════════════════════════════════════════════════════════════════════════════
+
+/**
+ * One entry per node of `kind` whose frequency was set in an op slice, as `{type, f}` with `f` the
+ * FIRST value written. Deduplicated by node: a swept filter or a gliding oscillator anchors its
+ * frequency twice (once at construction, once at the start of the ramp), and counting ops instead
+ * of nodes would report every sweeping cue at double length.
+ */
+function freqSpecs(ctx, from, kind) {
+  /** @type {Map<any, {type:string, f:number}>} */
+  const seen = new Map();
+  for (const o of ctx.opsSince(from)) {
+    if (o.param !== 'frequency' || o.node.kind !== kind || o.method !== 'set') continue;
+    if (!seen.has(o.node)) seen.set(o.node, { type: o.node.type, f: o.value });
+  }
+  return [...seen.values()];
+}
+
+/** Every biquad built in an op slice, as `{type, f}` (its creation-time cutoff). */
+function filterSpecs(ctx, from) {
+  return freqSpecs(ctx, from, 'filter');
+}
+
+/** Oscillators built in an op slice, as `{type, f}`. */
+function oscSpecs(ctx, from) {
+  return freqSpecs(ctx, from, 'osc');
+}
+
+/** Play one event on a fresh engine and return what it scheduled. */
+function cueOf(ev, over = {}) {
+  const { ctx, audio } = makeAudio();
+  audio.unlock();
+  const mark = ctx.ops.length;
+  const nodesBefore = ctx.nodes.length;
+  audio.handle([ev], makeState(over));
+  return {
+    ctx,
+    audio,
+    mark,
+    nodes: ctx.nodes.length - nodesBefore,
+    filters: filterSpecs(ctx, mark),
+    oscs: oscSpecs(ctx, mark),
+  };
+}
+
+test('a crawler and a wraith are hit with audibly different materials', () => {
+  // The mode's whole read is telling the two creatures apart, and the hit is the moment the player
+  // learns which one they are fighting. A crawler is a dry shell that CRACKS (a hard, short,
+  // high-Q band above 2.5 kHz); a wraith is cloth and cold air that gives with a low sigh (no
+  // crack at all, and a pitched body the crawler does not have).
+  const crawler = cueOf({ type: 'enemyHit', kind: 'crawler', x: 2, y: 1, damage: 1, killed: false });
+  const wraith = cueOf({ type: 'enemyHit', kind: 'wraith', x: 2, y: 1, damage: 1, killed: false });
+
+  const crack = crawler.filters.filter((f) => f.type === 'bandpass' && f.f > 2500);
+  assert.equal(crack.length, 1, 'the crawler cracks: one hard high band');
+  assert.equal(
+    wraith.filters.filter((f) => f.type === 'bandpass').length,
+    0,
+    'a wraith has no crack in it at all',
+  );
+  assert.ok(
+    wraith.filters.some((f) => f.type === 'lowpass' && f.f < 1200),
+    'the wraith is a low, dull give',
+  );
+  assert.equal(crawler.oscs.length, 0, 'the crawler hit is pure noise — a shell, not a note');
+  assert.ok(
+    wraith.oscs.some((o) => o.f < 300),
+    'the wraith hit carries a low pitched sigh',
+  );
+  // Whatever else changes, the two must never converge into one sound.
+  assert.notDeepEqual(crawler.filters, wraith.filters, 'the two impacts must stay distinguishable');
+});
+
+test('a kill is audibly a death and not a fourth hit', () => {
+  const hit = cueOf({ type: 'enemyHit', kind: 'crawler', x: 2, y: 1, damage: 1, killed: false });
+  const kill = cueOf({ type: 'enemyHit', kind: 'crawler', x: 2, y: 1, damage: 1, killed: true });
+  assert.ok(kill.nodes > hit.nodes, 'the kill adds a tail underneath the impact');
+  assert.ok(
+    kill.oscs.length > hit.oscs.length,
+    'the kill adds the falling minor third the hit does not have',
+  );
+});
+
+test('a pack of creatures waking is one sound, not six clicks', () => {
+  // AUDIO.WAKE_GAP is the pack rate limit: six creatures noticing the player in the same frame
+  // played six identical cues on top of each other, which is a click rather than six things.
+  const { ctx, audio } = makeAudio();
+  audio.unlock();
+  const state = makeState();
+  const wake = (x) => ({ type: 'enemyWake', kind: 'crawler', x, y: 1 });
+
+  const mark = ctx.ops.length;
+  audio.handle([wake(3), wake(4), wake(5)], state);
+  const inside = filterSpecs(ctx, mark).length;
+
+  // Clear of the gap: the next one speaks for itself.
+  ctx.advance(AUDIO.WAKE_GAP + 0.01);
+  const mark2 = ctx.ops.length;
+  audio.handle([wake(6)], state);
+  const outside = filterSpecs(ctx, mark2).length;
+
+  assert.ok(inside > 0, 'the first creature in a pack is heard');
+  assert.equal(inside, outside, 'three wakes inside the gap cost exactly one cue');
+
+  // And inside the gap a further one adds nothing at all.
+  const mark3 = ctx.ops.length;
+  audio.handle([wake(7)], state);
+  assert.equal(filterSpecs(ctx, mark3).length, 0, 'a wake inside the gap is swallowed');
+});
+
+test('a crawler and a wraith telegraph differently', () => {
+  // The telegraph is answerable by stepping back only if the player can tell what is winding up.
+  const crawler = cueOf({ type: 'enemyWind', kind: 'crawler', x: 3, y: 1 });
+  const wraith = cueOf({ type: 'enemyWind', kind: 'wraith', x: 3, y: 1 });
+  assert.equal(crawler.oscs.length, 0, 'the crawler wind-up is dry ticks, no tone');
+  assert.equal(
+    crawler.filters.filter((f) => f.type === 'bandpass').length,
+    4,
+    'four accelerating ticks',
+  );
+  assert.ok(wraith.oscs.length > 0, 'the wraith wind-up is a single cold tone bending upward');
+});
+
+test('a chalk press that marked nothing is one dull tap, not the four-stroke scrape', () => {
+  const ok = cueOf({ type: 'chalk', ok: true, x: 1, y: 1 });
+  const deny = cueOf({ type: 'chalk', ok: false, x: 1, y: 1 });
+  assert.equal(
+    ok.filters.filter((f) => f.type === 'bandpass').length,
+    4,
+    'a mark is four strokes of the lettering',
+  );
+  assert.ok(
+    ok.filters.some((f) => f.type === 'highpass'),
+    'over a dry grit bed',
+  );
+  assert.deepEqual(
+    deny.filters.map((f) => f.type),
+    ['lowpass'],
+    'a deny is a single dull tap on stone',
+  );
+  assert.equal(deny.oscs.length, 0, 'and it must never be mistaken for a pickup');
+  assert.ok(deny.nodes < ok.nodes, 'the deny is the smaller of the two');
+});
+
+test('a boon rings a step higher and one note longer than a Shrine purchase', () => {
+  const bought = cueOf({ type: 'unlock', id: 'chalk', rank: 1, boon: false });
+  const boon = cueOf({ type: 'unlock', id: 'chalk', rank: 1, boon: true });
+  const notes = (c) => c.oscs.filter((o) => o.type === 'sine').length;
+  assert.ok(notes(bought) > 0, 'a purchase rings');
+  assert.equal(
+    notes(boon),
+    notes(bought) + 2,
+    'a boon is one note longer (each note carries a bell partial, so two oscillators)',
+  );
+  const topBought = Math.max(...bought.oscs.map((o) => o.f));
+  const topBoon = Math.max(...boon.oscs.map((o) => o.f));
+  assert.ok(topBoon > topBought, `a gift rings higher (${topBought} -> ${topBoon})`);
+});
+
+test('the swing, the player hit and the ember each schedule a cue of their own', () => {
+  // Smoke coverage for the three remaining §4.9/§4.11 cues that had none: the shapes they promise
+  // are asserted here so a refactor cannot quietly empty one of them.
+  const swing = cueOf({ type: 'swing', hit: false });
+  assert.equal(swing.oscs.length, 0, 'a swing is air, not a note — it fires several times a second');
+  assert.equal(swing.filters.length, 1, 'one falling band');
+
+  const hurt = cueOf({ type: 'playerHit', kind: 'wraith', damage: 1, x: 2, y: 1 });
+  assert.equal(hurt.oscs.filter((o) => o.type === 'sawtooth').length, 2, 'a detuned minor second');
+  assert.ok(
+    hurt.filters.some((f) => f.type === 'lowpass' && f.f < 400),
+    'over a hard low thud',
+  );
+
+  const ember = cueOf({ type: 'ember', seconds: 8 });
+  assert.ok(ember.filters.length >= 6, 'a breath in, then the wick catching');
+  assert.ok(ember.oscs.length > 0, 'and a warm rising fifth underneath');
+});
+
+test('one throwing cue costs exactly that cue, not the rest of the batch', () => {
+  // handle() is a loop over INDEPENDENT items. With one try/catch around the whole loop, a single
+  // bad event abandoned every later one: on the step where the last gem is taken and the level
+  // completes, one fault cost the fanfare, the chime and the phase blip together.
+  const { ctx, audio } = makeAudio();
+  audio.unlock();
+  const state = makeState();
+  // A panned pickup is the first event; the panner it needs now throws.
+  ctx.createStereoPanner = () => {
+    throw new Error('no panner today');
+  };
+  const mark = ctx.ops.length;
+  audio.handle(
+    [
+      { type: 'pickup', kind: 'gem', x: 9, y: 9, value: 100 },
+      { type: 'uiConfirm' },
+      { type: 'levelComplete', level: 3, bonus: 900 },
+    ],
+    state,
+  );
+  const oscs = oscSpecs(ctx, mark);
+  assert.ok(
+    oscs.some((o) => o.type === 'square'),
+    'the UI blip after the faulty event still sounded',
+  );
+  assert.ok(
+    oscs.some((o) => o.type === 'triangle'),
+    'and so did the fanfare behind it',
+  );
+  assert.equal(audio.stats().failures, 1, 'exactly one failure was recorded, not one per event');
+  assert.equal(audio.available, true, 'a single bad cue does not switch audio off');
+});
+
+test('stats().state says WHY audio stopped', () => {
+  // 'absent', 'disposed' and 'failed' are three different situations that all used to print
+  // 'failed', so no log that scrapes the field could tell a browser without WebAudio from a bug.
+  const { audio } = makeAudio();
+  assert.equal(audio.stats().state, 'absent', 'no context yet');
+  audio.unlock();
+  assert.equal(audio.stats().state, 'running');
+  audio.dispose();
+  assert.equal(audio.stats().state, 'disposed');
+
+  const gone = createAudio({ contextFactory: () => null, doc: null });
+  gone.unlock();
+  assert.equal(gone.stats().state, 'absent', 'a platform with no WebAudio is absent, not failed');
 });

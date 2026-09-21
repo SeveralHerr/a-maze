@@ -11,7 +11,9 @@
  * ## Invariants this module guarantees
  *
  * 1. **`poll()` allocates nothing.** One `InputFrame` object and one `Set` are created at
- *    construction and reused forever; actions travel as a 9-bit integer mask until the moment they
+ *    construction and reused forever; actions travel as an `ACTION_COUNT`-bit integer mask (12
+ *    today — `bindings.js` owns that width, and the unpacking loop in `poll()` iterates
+ *    `ACTION_COUNT`, so the two cannot go stale against each other) until the moment they
  *    are written into that `Set`. The only allocation left in the poll path is the array
  *    `navigator.getGamepads()` builds, which is the browser's, not ours: Chrome returns a fresh
  *    4-element array on **every** call, plugged in or not, so while no pad has been seen the poll
@@ -40,7 +42,7 @@
 
 import { clamp } from '../core/math.js';
 import { createLogger } from '../core/log.js';
-import { createTouchOverlay } from './touch-overlay.js';
+import { createTouchOverlay, RING_RADIUS } from './touch-overlay.js';
 import {
   ACTIONS,
   ACTION_BIT,
@@ -125,11 +127,20 @@ const PRESS_LOCK_DEDUPE_MS = 500;
  */
 const MAX_LOOK_PER_POLL = Math.PI;
 
-/** Radius of the virtual stick in CSS px. Must match `RING_RADIUS` in `touch-overlay.js`. */
-const STICK_RADIUS_PX = 60;
+/**
+ * Radius of the virtual stick in CSS px. **This is `touch-overlay.js`'s `RING_RADIUS`**, imported
+ * rather than re-typed: the ring the thumb sees and the deflection the sim receives have to be the
+ * same circle, and a comment asking two literals to stay equal is not a mechanism. Drift here is
+ * silent — the stick simply stops agreeing with the ring, worst at the rim, with no error anywhere.
+ */
+const STICK_RADIUS_PX = RING_RADIUS;
 
-/** Fraction of the viewport width reserved for the virtual stick (ARCHITECTURE.md §4.3). */
-const STICK_ZONE_FRACTION = 0.4;
+/**
+ * Fraction of the viewport width reserved for the virtual stick (ARCHITECTURE.md §4.3).
+ * Exported because `touch-overlay.test.mjs` proves the thumb deck's system row clears this zone,
+ * and a test that re-types the number it is checking is asserting against itself.
+ */
+export const STICK_ZONE_FRACTION = 0.4;
 
 /** Deadzone for the virtual stick. Smaller than a gamepad's: a thumb has no spring return. */
 const TOUCH_DEADZONE = 0.12;
@@ -233,9 +244,13 @@ const AUTO_LOCK_MAX_FAILS = 8;
  * @property {() => InputFrame} poll                one reused frame; never retain it
  * @property {(o: InputOptions) => void} setOptions partial update; unknown keys ignored
  * @property {() => void} requestPointerLock        safe to call any time; no-ops when unsupported
- * @property {(state: {phase?: string, settings?: {mapMode?: string}}|null|undefined) => void} updateOverlay
- *   Forwards the phase — and the map mode, which decides where the button bar sits — to the touch
- *   overlay (no-op without one). Pass the whole `GameState`; call it once per frame.
+ * @property {(state: import('./touch-overlay.js').TouchOverlayState|null|undefined) => void} updateOverlay
+ *   Forwards the whole `GameState` to the touch overlay (no-op without one); call it once per
+ *   frame. The argument type is the overlay's OWN, imported rather than restated: the deck reads
+ *   `phase`, `mode`, `settings.mapMode`, `settings.autoExplore`, `run.mapFound`, `run.chalk`,
+ *   `perks.chalk` and `attack.st`, and the narrower annotation that used to sit here let a caller
+ *   pass `{phase:'playing'}`, type-check cleanly under `// @ts-check`, and silently get a deck
+ *   with the wrong buttons and no swing ring.
  * @property {(tables: import('./bindings.js').BindingTables|null|undefined) => void} setBindings
  *   swap the keyboard layout (`createBindings(overrides)`; null restores the defaults). Held keys
  *   are released, because a key held across the swap would decrement a different slot on keyup.
@@ -370,6 +385,13 @@ export function createInput(canvasEl, opts) {
   let padMoveX = 0;
   let padMoveY = 0;
   let padTurn = 0;
+  /**
+   * True while a pad button mapped to `HOLD.SWING` is down. The pad cannot use the keyboard's
+   * `hold[]` counters: those are incremented on `keydown` and decremented on `keyup`, and a pad is
+   * *sampled* rather than evented, so a poll that missed a release would leak a count for ever.
+   * Recomputed from scratch by every `pollGamepad`, exactly like `padMoveX`/`padMoveY`/`padTurn`.
+   */
+  let padSwingHeld = false;
 
   let lastPollMs = now();
   let destroyed = false;
@@ -544,6 +566,9 @@ export function createInput(canvasEl, opts) {
     // The overlay's own press state is DOM-side, so `hold.fill(0)` does not reach it: a finger still
     // on the ATTACK button when the tab is hidden would otherwise leave the sword swinging for ever.
     overlayAttackHeld = false;
+    // The pad's swing is resampled every poll, so this only matters for the polls between the blur
+    // and the next `pollGamepad` — but leaving it set would still be a swing nobody asked for.
+    padSwingHeld = false;
     lookAccum = 0;
     lastFreeMoveMs = -1e9;
     releaseStick();
@@ -943,6 +968,13 @@ export function createInput(canvasEl, opts) {
       case HOLD.TURN_R:
         padTurn += 1;
         break;
+      case HOLD.SWING:
+        // The right trigger is a hold as well as an edge (`GAMEPAD_BUTTON_HOLD[7]` in bindings.js).
+        // Without this case the pad fires `attack` once and never reports the trigger as still
+        // down, which is exactly the one-swing-per-press defect `HOLD.SWING` was added to fix for
+        // the keyboard — re-created on the one device whose trigger invites being held.
+        padSwingHeld = true;
+        break;
       default:
         break;
     }
@@ -1028,6 +1060,7 @@ export function createInput(canvasEl, opts) {
     padMoveX = 0;
     padMoveY = 0;
     padTurn = 0;
+    padSwingHeld = false;
 
     if (!nav || typeof nav.getGamepads !== 'function') {
       updateNavRepeat(0, dt);
@@ -1189,6 +1222,20 @@ export function createInput(canvasEl, opts) {
    * @returns {InputFrame} the module's single frame instance — read it, never store it
    */
   function poll() {
+    // A destroyed input is inert — every other public method already checks this, and without it
+    // `poll()` would keep calling `navigator.getGamepads()` (a fresh array per call in Chrome) and
+    // re-arming pad state on a torn-down module. main.js stops the loop before `destroy()`, so
+    // nothing reaches here today; the guard is what makes "inert but safe to call" a promise the
+    // hot path actually keeps rather than one it happens not to break.
+    if (destroyed) {
+      frame.moveX = 0;
+      frame.moveY = 0;
+      frame.turn = 0;
+      frame.lookDX = 0;
+      frame.attackHeld = false;
+      pressed.clear();
+      return frame;
+    }
     const t = now();
     let dt = (t - lastPollMs) / 1000;
     lastPollMs = t;
@@ -1214,9 +1261,11 @@ export function createInput(canvasEl, opts) {
 
     // The sword is a HOLD as well as an edge (New Descent, §4.11): `pressed` carries the press, this
     // carries the fact that the button is still down, so the sim can swing again when the recovery
-    // ends. Keyboard and pad share the hold slot; the touch bar reports its own button separately,
-    // because an overlay press is a DOM event rather than a key.
-    frame.attackHeld = hold[HOLD.SWING] > 0 || overlayAttackHeld;
+    // ends. Each device reports the hold in the form that device can honestly keep: the keyboard
+    // in the `hold[]` counters (keydown/keyup are edges), the pad as a per-poll resample
+    // (`padSwingHeld` — a sampled device has no keyup to trust), and the touch bar as its own flag
+    // (an overlay press is a DOM event rather than a key).
+    frame.attackHeld = hold[HOLD.SWING] > 0 || padSwingHeld || overlayAttackHeld;
 
     pressed.clear();
     if (pendingMask !== 0) {

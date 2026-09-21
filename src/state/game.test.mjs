@@ -1051,3 +1051,44 @@ test('reducer: a whole simulated run stays finite and in bounds', () => {
   }
   assert.ok(['playing', 'levelComplete', 'gameOver'].indexOf(s.phase) >= 0);
 });
+
+// ─── Malformed level payloads: the start tile must be floor (state gauntlet round 2) ─────────
+
+test('levelReady: a start tile that is not floor is refused, and the phase stays at loading', () => {
+  // `isLevelData` used to check only that start/exit were in-bounds integers. `placePlayerAtStart`
+  // then dropped the body into rock, and `moveCircleIO`'s escape hatch — which exists so a body
+  // inside a wall is never trapped — let it walk straight through the level. This is that hole.
+  const s = createInitialState();
+  reducer(s, { type: 'newGame', seed: 11 });
+  assert.equal(s.phase, 'loading');
+  const data = level([], 100, ['#####', '#...#', '#...#', '#####']);
+  data.maze.start = { x: 0, y: 0 }; // the sealed corner: in bounds, and solid rock
+  reducer(s, { type: 'levelReady', data });
+  assert.equal(s.phase, 'loading', 'a level whose start is a wall must not install');
+  assert.equal(s.levelData, null);
+});
+
+test('levelReady: an all-wall maze cannot be walked through for a level clear', () => {
+  // The demonstration from the critique, end to end: a 5x5 of solid rock with a start and an exit
+  // in it used to install, let the player stroll through the geometry and award 1 090 points.
+  const s = createInitialState();
+  reducer(s, { type: 'newGame', seed: 12 });
+  const data = level([], 100, ['#####', '#####', '#####', '#####', '#####']);
+  data.maze.start = { x: 2, y: 2 };
+  data.maze.exit = { x: 4, y: 4 };
+  reducer(s, { type: 'levelReady', data });
+  assert.equal(s.phase, 'loading');
+  for (let i = 0; i < 600; i++) reducer(s, { type: 'tick', dt: 1 / 60, input: frame({ moveY: 1 }) });
+  assert.equal(s.phase, 'loading', 'no level installed, so there is nothing to clear');
+  assert.equal(s.run.score, 0);
+});
+
+test('levelReady: a start on floor still installs (the guard is not simply "reject")', () => {
+  // The other half of the guard. Without this, "phase stays at loading" would also pass if
+  // `isLevelData` had started rejecting everything.
+  const s = createInitialState();
+  reducer(s, { type: 'newGame', seed: 13 });
+  reducer(s, { type: 'levelReady', data: level() });
+  assert.equal(s.phase, 'playing');
+  assert.ok(s.levelData !== null);
+});

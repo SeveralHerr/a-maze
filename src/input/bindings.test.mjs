@@ -237,6 +237,51 @@ test('CONTROL_HINTS is frozen, non-empty and complete enough to render', () => {
   }
 });
 
+test('HOLD is a dense, unique slot table — derived from HOLD itself, never a count', () => {
+  // WHY this is not `assert.equal(HOLD_COUNT, 7)`: a pin on a count is a copy of the truth
+  // asserted against itself. It goes green forever while the thing it names grows, and it is the
+  // line that HIDES the growth rather than catching it.
+  //
+  // What actually has to hold is that HOLD's VALUES are the dense range 0…n-1. `HOLD_COUNT` is
+  // `Object.keys(HOLD).length` — it counts NAMES, not indices — and `input.js` sizes its press
+  // counter `new Int32Array(HOLD_COUNT)` from it. So a typo that made `SWING: 7` instead of 6
+  // would leave HOLD_COUNT at 7, the array 7 long, and every `hold[7]++` written past the end
+  // where a typed array swallows it in silence: the key would simply never register, no error
+  // anywhere, and the existing length assertion would stay green through all of it. That is
+  // exactly the failure the HOLD_COUNT comment claims to prevent and does not.
+  const slots = Object.values(HOLD);
+
+  // A floor, not a pin: it never needs editing when a control is added, and it still fails loudly
+  // if this ever reads an empty or mangled table.
+  assert.ok(slots.length >= 7, `read the hold table (${slots.length} slots)`);
+  assert.equal(slots.length, HOLD_COUNT, 'HOLD_COUNT counts the table it is derived from');
+
+  for (const s of slots) {
+    assert.equal(Number.isInteger(s), true, `slot ${s} is an integer index`);
+    assert.ok(s >= 0 && s < HOLD_COUNT, `slot ${s} is inside the Int32Array input.js allocates`);
+  }
+  assert.equal(new Set(slots).size, slots.length, 'no two controls share a slot');
+  // Dense: sorted, the values ARE 0…n-1. Catches a gap and a duplicate in one line.
+  assert.deepEqual(
+    [...slots].sort((a, b) => a - b),
+    slots.map((_, i) => i),
+    'the slots are the dense range 0…n-1, so none is allocated past the counter array',
+  );
+
+  // The serialisable vocabulary is a parallel list, so it is checked in BOTH directions against
+  // the table rather than by length alone: a name per slot, and no name that resolves nowhere.
+  assert.equal(HOLD_NAMES.length, HOLD_COUNT, 'one JSON-safe name per slot');
+  assert.equal(new Set(HOLD_NAMES).size, HOLD_NAMES.length, 'the names are distinct');
+  for (let i = 0; i < HOLD_NAMES.length; i++) {
+    const b = createBindings({ KeyZ: [HOLD_NAMES[i]] });
+    assert.equal(b.keyHold.KeyZ, i, `'${HOLD_NAMES[i]}' is the name of slot ${i}, in slot order`);
+  }
+  // And every slot the table declares is reachable by SOME name — so a control added to HOLD
+  // without a name cannot be remapped, and this says so instead of the remap silently unbinding.
+  const reachable = new Set(HOLD_NAMES.map((n) => createBindings({ KeyZ: [n] }).keyHold.KeyZ));
+  assert.deepEqual(slots.filter((s) => !reachable.has(s)), [], 'every hold slot is nameable');
+});
+
 test('createBindings(null) reproduces the default tables exactly', () => {
   const b = createBindings(null);
   assert.deepEqual({ ...b.keyHold }, { ...KEY_HOLD });

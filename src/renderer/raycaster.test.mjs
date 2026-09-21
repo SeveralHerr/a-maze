@@ -960,13 +960,20 @@ test('a nearly empty torch gutters, a full one only flickers', () => {
       if (l < min) min = l;
       if (l > max) max = l;
     }
-    return { min, max };
+    return { min, max, span: (max - min) / ((max + min) / 2) };
   };
   const full = spread(1);
   const low = spread(0.1);
   const lowCalm = spread(0.1, true);
-  assert.ok(full.max - full.min <= 5, `a full tank must burn steadily (lum ${full.min.toFixed(1)}…${full.max.toFixed(1)})`);
-  assert.ok(low.max - low.min >= 6 && low.max - low.min > 1.5 * (full.max - full.min), `a nearly empty torch must sputter (lum ${low.min.toFixed(1)}…${low.max.toFixed(1)})`);
+  // RELATIVE spans, not absolute luminance. "Burns steadily" is a property of the flame, but an
+  // absolute bound on the lit wall's luminance is also a bound on how bright the WALL TEXTURE is:
+  // when the joint fix lifted the stone's median texel a ramp step, the same steady flame moved
+  // 5.3 luminance instead of 4.6 and this test went red on a change it has no business seeing.
+  assert.ok(full.span <= 0.13, `a full tank must burn steadily (lum ${full.min.toFixed(1)}…${full.max.toFixed(1)}, span ${(full.span * 100).toFixed(0)} %)`);
+  assert.ok(
+    low.span >= 0.16 && low.span > 1.5 * full.span,
+    `a nearly empty torch must sputter (lum ${low.min.toFixed(1)}…${low.max.toFixed(1)}, span ${(low.span * 100).toFixed(0)} % against the full tank's ${(full.span * 100).toFixed(0)} %)`,
+  );
   assert.ok(lowCalm.max - lowCalm.min < low.max - low.min, 'reduced motion must soften the guttering');
 });
 
@@ -997,11 +1004,63 @@ test('the colour temperature of the preview corridor matches the reference', () 
   assert.ok(wallFar.rb <= -8, `stone past the pool must fall back to blue-grey (r-b ${wallFar.rb.toFixed(1)})`);
   // The floor and the ceiling are painted from warm-neutral cobble and brown timber, so they sit
   // ~25–30 r−b above the stone in the reference too (+9 and +18 against −21…−28 there).
+  //
+  // BOTH SIDES. Every bound in this test used to guard only the warm side — the "sandstone"
+  // regression described above — so a change that drained ALL the warmth out of the near floor and
+  // ceiling and left the corridor flat and cold would have kept it green. That is precisely the
+  // regression the project lead suspected the renderer of in the review round this test failed, and
+  // the test could not have answered the question either way. The lower bounds are the plate's own
+  // measurements with headroom: it reads +9 on the floor and +18 on the ceiling.
   assert.ok(floorNear.rb <= 26, `the near floor must not read as tan sand (r-b ${floorNear.rb.toFixed(1)})`);
+  assert.ok(floorNear.rb >= 4, `the near floor must keep the firelight the reference shows (r-b ${floorNear.rb.toFixed(1)})`);
   assert.ok(ceilNear.rb <= 28, `the near ceiling must stay dark timber, not amber (r-b ${ceilNear.rb.toFixed(1)})`);
+  assert.ok(ceilNear.rb >= 10, `the near ceiling must stay brown timber, not grey (r-b ${ceilNear.rb.toFixed(1)})`);
+  assert.ok(wallFar.rb >= -34, `stone past the pool must stay blue-grey, not turn navy (r-b ${wallFar.rb.toFixed(1)})`);
   assert.ok(
     wallNear.lumP50 >= 35 && wallNear.lumP50 <= 75,
     `near stone keeps the reference's mid-grey brightness (median luminance ${wallNear.lumP50.toFixed(0)})`,
+  );
+});
+
+test('a torch-lit frame keeps a real warm pool, not a wash and not a grey corridor', () => {
+  // The whole-frame counterpart to the region bounds above, and the one assertion that would have
+  // answered the lead's "the lighting reads flat and cool" on its own. `preview.html?pose=3` is the
+  // sconce close-up: the reference plate measures 5.5 % warm pixels with two small torches in a wide
+  // hall, and A-MAZE's corridor is one tile wide with the flame a stride away, so its share is much
+  // larger — but it has to be bounded on BOTH sides, because "no warm pixels at all" and "the whole
+  // frame is orange" are the two regressions and only one of them was ever guarded.
+  const scene = previewScene(3);
+  const frame = renderScene(scene.maze, scene.view);
+  let warm = 0;
+  let lit = 0;
+  for (let y = 0; y < frame.h; y++) {
+    for (let x = 0; x < frame.w; x++) {
+      const c = frame.buf[y * frame.w + x];
+      const rb = (c & 255) - ((c >>> 16) & 255);
+      if (lumAt(frame, x, y) > 28) {
+        lit++;
+        if (rb > 25) warm++;
+      }
+    }
+  }
+  const share = warm / (frame.w * frame.h);
+  assert.ok(lit > frame.w * frame.h * 0.2, `pose 3 is barely lit at all (${((lit / (frame.w * frame.h)) * 100).toFixed(0)} % above the fog floor)`);
+  assert.ok(share >= 0.15, `the sconce pool has all but vanished (${(share * 100).toFixed(1)} % warm pixels)`);
+  assert.ok(share <= 0.6, `the frame has washed orange (${(share * 100).toFixed(1)} % warm pixels) — the sandstone regression`);
+  // …and an UNLIT corridor must not be warm, or the metric above is measuring brightness, not fire.
+  const cold = previewScene(0);
+  const coldFrame = renderScene(cold.maze, cold.view);
+  let coldWarm = 0;
+  for (let y = 0; y < coldFrame.h; y++) {
+    for (let x = 0; x < coldFrame.w; x++) {
+      const c = coldFrame.buf[y * coldFrame.w + x];
+      if (lumAt(coldFrame, x, y) > 28 && (c & 255) - ((c >>> 16) & 255) > 25) coldWarm++;
+    }
+  }
+  const coldShare = coldWarm / (coldFrame.w * coldFrame.h);
+  assert.ok(
+    coldShare < share * 0.6,
+    `warmth must be a property of WHICH light reached a surface: the sconce close-up is ${(share * 100).toFixed(1)} % warm and the long corridor ${(coldShare * 100).toFixed(1)} %`,
   );
 });
 

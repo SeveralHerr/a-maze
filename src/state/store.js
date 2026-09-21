@@ -70,8 +70,17 @@ export function createStore(initial, reducer) {
   }
 
   const state = initial;
-  /** Live listeners; removed entries become null and are compacted between dispatches. */
-  const listeners = /** @type {Array<((s:any, a:any) => void)|null>} */ ([]);
+  /**
+   * Live subscriptions; removed entries become null and are compacted between dispatches.
+   *
+   * Each entry is a **registration record**, not a bare function, and the record carries its own
+   * `slot`. That is what lets `unsubscribe` be O(1) *and* exact: resolving the slot with
+   * `indexOf(fn)` made the handle identify "some registration of this function" rather than the one
+   * it was returned for, so subscribing the same function twice had each handle tombstone whichever
+   * registration came first. `compact` keeps `slot` truthful as it moves records down.
+   * @type {Array<{fn:(s:any, a:any) => void, slot:number}|null>}
+   */
+  const listeners = [];
   /** Pending actions dispatched during a dispatch. */
   const queue = /** @type {any[]} */ ([]);
   let queueHead = 0;
@@ -86,8 +95,10 @@ export function createStore(initial, reducer) {
     if (holes === 0) return;
     let w = 0;
     for (let i = 0; i < listeners.length; i++) {
-      const fn = listeners[i];
-      if (fn !== null) listeners[w++] = fn;
+      const reg = listeners[i];
+      if (reg === null) continue;
+      reg.slot = w;
+      listeners[w++] = reg;
     }
     listeners.length = w;
     holes = 0;
@@ -108,10 +119,10 @@ export function createStore(initial, reducer) {
     // Snapshot the length, not the array: listeners added by a listener run from the next action.
     const n = listeners.length;
     for (let i = 0; i < n; i++) {
-      const fn = listeners[i];
-      if (fn === null) continue;
+      const reg = listeners[i];
+      if (reg === null) continue;
       try {
-        fn(state, action);
+        reg.fn(state, action);
       } catch (err) {
         log.error('store subscriber threw for action', action && action.type, err);
       }
@@ -163,18 +174,19 @@ export function createStore(initial, reducer) {
       if (typeof fn !== 'function') {
         throw new TypeError('store.subscribe: listener must be a function');
       }
-      listeners.push(fn);
+      const reg = { fn, slot: listeners.length };
+      listeners.push(reg);
       let live = true;
       return function unsubscribe() {
         if (!live) return; // idempotent
         live = false;
-        const i = listeners.indexOf(fn);
-        if (i >= 0) {
-          // Tombstone rather than splice: a dispatch may be iterating this array right now.
-          listeners[i] = null;
-          holes++;
-          if (!dispatching) compact();
-        }
+        // Tombstone rather than splice: a dispatch may be iterating this array right now. The
+        // identity guard costs nothing and makes a wrong slot impossible even if `compact` ever
+        // stops maintaining it.
+        if (listeners[reg.slot] !== reg) return;
+        listeners[reg.slot] = null;
+        holes++;
+        if (!dispatching) compact();
       };
     },
   };

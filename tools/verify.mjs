@@ -87,6 +87,22 @@ const THROTTLE_RATE = 4;
 const THROTTLE_SOAK_S = 10;
 const THROTTLED_MIN_FPS = 50;
 const THROTTLED_MAX_RENDER_MS_AVG = 12;
+/**
+ * World render p99 while throttled, ms (ARCHITECTURE.md §4.5). The average above says the mid-tier
+ * device keeps up on a TYPICAL frame; this says the worst frames still fit inside a 30 fps one. An
+ * average-only gate cannot fail for a renderer that is fine 99 frames out of 100 and drops the
+ * hundredth on the frame that matters, which is the frame a player feels.
+ *
+ * **33, not the 20 the renderer proposed, and the difference is a measurement.** Measured at rate 4
+ * on the cap level on an idle desktop: world p99 **27.7 ms** against a 7.6 ms average — the tail is
+ * 3.6× the mean throttled, where unthrottled it is 1.68× (p99 1.6 ms, avg 0.95 ms). CPU throttling
+ * multiplies the host's GC and compositor work too, so the throttled tail is mostly noise the
+ * renderer does not own, and 20 would have shipped a gate that is red on the machine it was
+ * written on. 33 ms is the real promise — the worst frame on a mid-tier device still fits one
+ * 30 fps frame — and still has ~19 % headroom over the measurement, so a renderer regression of
+ * about a fifth fails here. Tighten it the same way: re-measure, then set above what you measured.
+ */
+const THROTTLED_MAX_WORLD_MS_P99 = 33;
 /** Longest tolerated gap between animation frames while throttled, ms (≈6 dropped frames). */
 const THROTTLED_MAX_GAP_MS = 100;
 /**
@@ -105,6 +121,14 @@ const THROTTLE_BASELINE_S = 3;
  * property of the game. Five separates the two without ever excusing the first.
  */
 const MAX_STALL_SKIPPED_STEPS = 5;
+
+/**
+ * The held-swing probe (§4.11). One swing cycle is `WIND_UP` 0.1 + `STRIKE` 0.08 + `RECOVER` 0.26
+ * = 0.44 s, so 2 s of holding is ~4.5 swings; three is the floor that survives hitstop and a slow
+ * host while still being impossible for a sword that only swings once per press.
+ */
+const HOLD_SWING_MS = 2000;
+const MIN_HELD_SWINGS = 3;
 
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -1116,6 +1140,14 @@ try {
         const path = s.levelData.validation.path;
         const ex = s.explored;
         if (!path || !ex) return null;
+        // INTEGRATOR (gauntlet round 1): stage the SCROLL as well as the fog. The map is gated on
+        // `run.mapFound` (§4.8) — until this level's scroll is picked up there is no corner window
+        // and no full map, whatever `mapMode` says. This block already reached into store-owned
+        // state to fill `explored`, but left `mapFound` false, so all four map screenshots showed
+        // the corridor the player was standing in and none of them has ever shown a map. A shot
+        // that cannot display the thing it is named for is not evidence. Same footing as the
+        // `explored` poke above: after every measurement, so it cannot move a gate.
+        if (s.run) s.run.mapFound = true;
         const R = 3;
         const upto = Math.floor(path.length * 0.6);
         for (let i = 0; i < upto; i++) {
@@ -1139,7 +1171,10 @@ try {
       });
       // The map reconciles anything revealed outside the player's box with a 4 096-index rolling
       // sweep (§4.6), i.e. ~16 frames for a 66 049-tile grid. A second is an order of magnitude more.
-      await sleep(1200);
+      // Also outlast the "Map Found" banner: staging `mapFound` above is a false → true edge, which
+      // is exactly what the HUD raises the banner on (`MAP_FOUND_LIFE` 2.4 s), and it lands across
+      // the middle of the map we are trying to photograph.
+      await sleep(3600);
       await shot(page, 'cap-map-full-explored');
       await setMap(page, 'corner');
       await sleep(400);
@@ -1304,6 +1339,24 @@ try {
       }
     });
   }, combatSeen);
+  // ── The HOLD seam, before the fight proper ────────────────────────────────────────────────
+  // The sword is a hold, not an edge (§4.11): `stepSword` swings again while `input.attackHeld`
+  // is true. That flag reaches the reducer through `main.js`'s `pollFrame()`, and for the whole
+  // of New Descent it did not — the merged headless frame never declared `attackHeld`, so every
+  // combat number this tool has ever printed was measuring a sword that could not be held. It was
+  // invisible because the loop below re-presses `attack` four times a second, which fakes a hold
+  // out of edges. So: press NOTHING, set `attackHeld` ONCE, and require repeat swings.
+  const heldBefore = await page.evaluate(() => window.__combat.swings);
+  await page.evaluate(() => window.__game.input.inject({ attackHeld: true }));
+  await sleep(HOLD_SWING_MS);
+  const heldSwings = (await page.evaluate(() => window.__combat.swings)) - heldBefore;
+  await page.evaluate(() => window.__game.input.clear());
+  // And it has to STOP on release, or the gate above would also pass on a sword stuck swinging.
+  await sleep(600);
+  const afterRelease = await page.evaluate(() => window.__combat.swings);
+  await sleep(600);
+  const heldAfterRelease = (await page.evaluate(() => window.__combat.swings)) - afterRelease;
+
   // Hold the attack button for ten seconds of real fighting.
   for (let i = 0; i < 40; i++) {
     await page.evaluate(() => window.__game.input.inject({ pressed: ['attack'], moveY: 0.25 }));
@@ -1318,6 +1371,8 @@ try {
     if (window.__combatOff) window.__combatOff();
     return {
       ...window.__combat,
+      heldSwings: entry.heldSwings,
+      heldAfterRelease: entry.heldAfterRelease,
       enemiesAtStart: entry.enemies,
       skippedOnEntry: entry.skipped,
       skipped: g.stats().skippedSteps,
@@ -1329,7 +1384,7 @@ try {
       fps: +g.stats().fps.toFixed(1),
       errors: g.errors.length,
     };
-  }, combatEntry);
+  }, { ...combatEntry, heldSwings, heldAfterRelease });
 } catch (e) {
   report.errors.push(`verify.mjs: ${(e && e.stack) || e}`);
 } finally {
@@ -1461,6 +1516,16 @@ if (report.throttled) {
   if (t.renderMsAvg > THROTTLED_MAX_RENDER_MS_AVG) {
     fail(`throttled (${t.rate}×) render avg ${t.renderMsAvg}ms > ${THROTTLED_MAX_RENDER_MS_AVG}ms${ctl}`);
   }
+  // The tail, not the mean: §4.5's mid-tier budget. `worldMsP99` has been measured here since the
+  // phase was written and printed in the summary, but nothing failed on it, so a renderer whose
+  // worst frames crossed the frame boundary passed a green run.
+  if (t.worldMsP99 > THROTTLED_MAX_WORLD_MS_P99) {
+    const ctlP99 = b ? ` (unthrottled control: world p99 ${b.worldMsP99}ms)` : '';
+    fail(
+      `throttled (${t.rate}×) world render p99 ${t.worldMsP99}ms > ${THROTTLED_MAX_WORLD_MS_P99}ms` +
+        `${ctl}${ctlP99}`,
+    );
+  }
   if (t.gapMaxMs > THROTTLED_MAX_GAP_MS) {
     fail(`throttled (${t.rate}×) longest frame gap ${t.gapMaxMs}ms > ${THROTTLED_MAX_GAP_MS}ms${ctl}`);
   }
@@ -1509,6 +1574,20 @@ if (!report.combat) {
   // A held button has to keep swinging (it used to give exactly one swing), the swings have to
   // connect, and the creature has to be able to answer — a fight the player cannot lose is not one.
   if (c.swings < 5) fail(`holding the attack button produced only ${c.swings} swings in 10 s`);
+  // The HOLD seam itself, with no presses at all (see the probe in the combat phase). The loop
+  // above re-presses four times a second, so it would keep passing with `attackHeld` dropped on
+  // the floor by main.js — which is exactly what it did for the whole of New Descent.
+  if (c.heldSwings === undefined) {
+    fail('the held-swing probe never ran, so the main.js attackHeld seam is ungated');
+  } else if (c.heldSwings < MIN_HELD_SWINGS) {
+    fail(
+      `a HELD sword (attackHeld, zero presses) swung ${c.heldSwings} times in ${HOLD_SWING_MS}ms, ` +
+        `expected >= ${MIN_HELD_SWINGS} — main.js pollFrame() is dropping attackHeld`,
+    );
+  }
+  if (c.heldAfterRelease > 0) {
+    fail(`the sword kept swinging ${c.heldAfterRelease} times after the hold was released`);
+  }
   if (c.enemyHits < 1) fail('ten seconds of swinging at a creature never connected');
   if (c.wakes < 1) fail('no creature ever noticed the player');
   if (c.playerHits < 1 && c.kills < 1) fail('nothing happened in the fight: no blow landed either way');
@@ -1565,6 +1644,7 @@ if (report.combat) {
   console.log(
     `[verify] combat: ${c.enemiesAtStart} creatures · ${c.swings} swings, ${c.enemyHits} connected, ` +
       `${c.kills} killed · ${c.playerHits} taken (hp ${c.hp}/${c.hpMax}) · ${c.wakes} woke, ${c.winds} telegraphed · ` +
+      `held ${c.heldSwings} swings/${HOLD_SWING_MS}ms (${c.heldAfterRelease} after release) · ` +
       `render ${c.renderMsAvg}ms · ${c.skipped - c.skippedOnEntry} steps discarded · errors ${c.errors}`,
   );
 }

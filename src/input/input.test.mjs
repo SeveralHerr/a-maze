@@ -9,6 +9,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createInput } from './input.js';
+import { RING_RADIUS } from './touch-overlay.js';
 import { createFakeEnv, fakePad, touchEvent } from './fake-dom.test-util.mjs';
 
 /**
@@ -947,6 +948,80 @@ test('gamepad: triggers drive nothing, and a disconnected pad is ignored', () =>
   t.input.destroy();
 });
 
+// ─── attackHeld: the sword is a HOLD, from every device (§4.11) ───────────────────────────────
+// `pressed` can only ever carry the EDGE, so `attackHeld` is the whole of "the button is still
+// down". Nothing in this suite used to assert its VALUE from any source — only that the key
+// existed and was a boolean — which is precisely how a gamepad path that never set it shipped
+// green, and how the touch overlay's `onHold` callback shipped with no coverage at all.
+
+test('attackHeld: a held sword key stays held across polls, and clears on release (§4.11)', () => {
+  const t = setup({ playing: true });
+  assert.equal(t.input.poll().attackHeld, false, 'nothing held at rest');
+
+  t.keyDown('KeyF');
+  const first = t.input.poll();
+  assert.equal(first.attackHeld, true, 'held on the poll that saw the press');
+  assert.ok(first.pressed.has('attack'), 'and the edge fires on that same poll');
+  const second = t.input.poll();
+  assert.equal(second.attackHeld, true, 'still held with no further key event');
+  assert.equal(second.pressed.has('attack'), false, 'the edge does not repeat — only the hold does');
+  t.keyUp('KeyF');
+  assert.equal(t.input.poll().attackHeld, false, 'released');
+
+  // Space is the sword's second binding (`confirm` is dead during play), so it has to behave
+  // identically — a player who reaches for Space must not get one swing and then silence.
+  t.keyDown('Space');
+  assert.equal(t.input.poll().attackHeld, true, 'Space holds the sword too');
+  t.keyUp('Space');
+  assert.equal(t.input.poll().attackHeld, false);
+  t.input.destroy();
+});
+
+test('attackHeld: the touch ATTACK button holds, releases, and is cleared by a blur (§4.11)', () => {
+  const t = setup({ playing: true });
+  // A real touch is what promotes the device to touch and builds the overlay.
+  t.env.canvas.dispatchEvent(touchEvent('touchstart', [{ id: 1, x: 600, y: 300 }]));
+  t.env.canvas.dispatchEvent(touchEvent('touchend', [{ id: 1, x: 600, y: 300 }]));
+  const attack = t.env.touchRoot.findByText('ATTACK');
+  assert.ok(attack, 'the overlay exists and carries an ATTACK button');
+
+  assert.equal(t.input.poll().attackHeld, false);
+  attack.dispatchEvent({ type: 'touchstart', cancelable: true });
+  assert.equal(t.input.poll().attackHeld, true, 'a thumb on ATTACK holds the sword');
+  assert.equal(t.input.poll().attackHeld, true, 'and keeps holding it with no further event');
+  attack.dispatchEvent({ type: 'touchend' });
+  assert.equal(t.input.poll().attackHeld, false, 'lifting the thumb releases it');
+
+  // The overlay's press state is DOM-side, so `hold.fill(0)` does not reach it: without the
+  // explicit clear in `clearHeld()`, a finger still down when the tab loses focus would leave the
+  // sword swinging for ever.
+  attack.dispatchEvent({ type: 'touchstart', cancelable: true });
+  assert.equal(t.input.poll().attackHeld, true);
+  t.env.window.dispatchEvent({ type: 'blur' });
+  assert.equal(t.input.poll().attackHeld, false, 'a blur mid-press releases the sword');
+  t.input.destroy();
+});
+
+test('attackHeld: a held right trigger keeps swinging, exactly as F does (§4.11)', () => {
+  const t = setup({ playing: true });
+  // `GAMEPAD_BUTTON_HOLD[7] = HOLD.SWING` promises this in bindings.js; the pad path has to keep
+  // it, or a controller player re-presses RT for every swing while F and the touch ATTACK button
+  // auto-repeat. Adopt the pad with nothing down first: the poll that discovers a pad deliberately
+  // swallows every button already held, so a press has to arrive after it to be a press at all.
+  t.env.setGamepads([fakePad({ pressed: [] })]);
+  assert.equal(t.input.poll().attackHeld, false, 'nothing held at rest');
+
+  t.env.setGamepads([fakePad({ pressed: [7] })]);
+  const first = t.input.poll();
+  assert.ok(first.pressed.has('attack'), 'RT fires the edge');
+  assert.equal(first.attackHeld, true, 'RT is held on the poll that saw the press');
+  assert.equal(t.input.poll().attackHeld, true, 'and on the next poll, with the trigger still down');
+  assert.equal(t.input.poll().attackHeld, true, 'and the one after that');
+  t.env.setGamepads([fakePad({ pressed: [] })]);
+  assert.equal(t.input.poll().attackHeld, false, 'releasing the trigger releases the sword');
+  t.input.destroy();
+});
+
 test('gamepad: a non-standard pad cannot spin the camera (its axis 2 often rests at -1)', () => {
   const t = setup();
   // Chrome reports mapping:'' for any HID pad it does not recognise. On a great many of those,
@@ -1302,7 +1377,28 @@ test('destroy() removes every listener it added, and is idempotent', () => {
 test('a destroyed input is inert but still safe to call', () => {
   const t = setup({ playing: true });
   t.keyDown('KeyW');
+  t.keyDown('KeyF');
+  // Count the polls that actually reach the device: "inert" has to mean the HOT PATH stops too,
+  // not merely that the numbers come out zero. `getGamepads()` allocates a fresh array on every
+  // call in Chrome, so a poll after destroy is real work on a torn-down module.
+  //
+  // A pad has to be CONNECTED first, or this proves nothing: with nothing plugged in the module
+  // probes only once every `PAD_PROBE_POLLS` polls, so a single post-destroy poll would skip
+  // `getGamepads()` on its own and the assertion below would pass against a module with no guard
+  // at all. (It did, the first time it was written — see the mutation log in the wave notes.)
+  t.env.setGamepads([fakePad({ pressed: [] })]);
+  let probes = 0;
+  const real = t.env.navigator.getGamepads;
+  t.env.navigator.getGamepads = () => {
+    probes++;
+    return real();
+  };
+  t.input.poll();
+  t.input.poll();
+  assert.equal(probes, 2, 'a live input polls a connected pad every frame — the baseline this rests on');
+
   t.input.destroy();
+  const after = probes;
   t.keyDown('KeyD'); // listener is gone; nothing should change
   t.input.requestPointerLock();
   t.input.updateOverlay({ phase: 'playing' });
@@ -1310,8 +1406,34 @@ test('a destroyed input is inert but still safe to call', () => {
   const f = t.input.poll();
   assert.equal(f.moveX, 0);
   assert.equal(f.moveY, 0);
+  assert.equal(f.turn, 0);
+  assert.equal(f.lookDX, 0);
+  assert.equal(f.attackHeld, false, 'a key held at the moment of destroy cannot keep the sword out');
   assert.equal(f.pressed.size, 0);
+  assert.equal(probes, after, 'poll() after destroy() never touches navigator.getGamepads');
   assert.equal(t.env.document.pointerLockElement, null);
+});
+
+test('the drawn stick ring and the stick input radius are the same circle', () => {
+  // `input.js` maps a thumb's deflection over its stick radius; `touch-overlay.js` DRAWS the ring
+  // at `RING_RADIUS`. They are now one imported constant, and this asserts it where it matters —
+  // through the real touch path, in CSS px, against the exported radius the ring is drawn at.
+  // Drift here is silent in every other way: the stick simply stops agreeing with the circle the
+  // player is looking at, worst at the rim, with no error anywhere.
+  const t = setup({ playing: true });
+  const ox = 100;
+  const oy = 500;
+  t.env.canvas.dispatchEvent(touchEvent('touchstart', [{ id: 1, x: ox, y: oy }]));
+
+  t.env.canvas.dispatchEvent(touchEvent('touchmove', [{ id: 1, x: ox + RING_RADIUS, y: oy }]));
+  assert.equal(t.input.poll().moveX, 1, 'a thumb exactly on the drawn ring is full deflection');
+
+  t.env.canvas.dispatchEvent(touchEvent('touchmove', [{ id: 1, x: ox + RING_RADIUS * 4, y: oy }]));
+  assert.equal(t.input.poll().moveX, 1, 'and past it is still exactly full, never more');
+
+  t.env.canvas.dispatchEvent(touchEvent('touchmove', [{ id: 1, x: ox + RING_RADIUS - 1, y: oy }]));
+  assert.ok(t.input.poll().moveX < 1, 'one pixel inside the ring is not yet full deflection');
+  t.input.destroy();
 });
 
 test('createInput survives a hostile or absent environment', () => {

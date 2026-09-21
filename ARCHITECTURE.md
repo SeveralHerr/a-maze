@@ -69,12 +69,15 @@ tree is served locally (`npm run serve`) and uploaded to itch.io by CI.
   (≈ one per 50–60 cells), still favouring dead ends, and remain the score currency.
   Walking over a flask tops the tank off whenever it has at least `FUEL.OIL_MIN_ROOM` (1 s) of
   room — the over-fill is lost, and only a brim-full tank leaves it on the floor — and the low-fuel alarm fires at
-  `FUEL.LOW_FRACTION` (0.25) of the tank.
+  `FUEL.LOW_FRACTION` (0.35) of the tank — set from the *measured tails* of the lowest-tank
+  distribution, not its mean, which is what left the alarm unreachable at 0.20 and again at 0.25.
   **Placement guarantee:** walking the solution path, the gap between consecutive *reachable* oil
   flasks (on the path or within `LEVEL.OIL_REACH_TILES` = 3 tiles of it) never exceeds
   `levelParams().oilTargetGap` — the path distance one flask pays for at a 2.0× wander factor with
-  `gapSafety(level)` headroom — 30 % on level 1 (`FUEL.GAP_SAFETY` 0.7), easing to 20 % at the cap
-  (`FUEL.GAP_SAFETY_END` 0.8). `src/maze/populate.js` places to it, `walkRefuelChain()` verifies it,
+  `gapSafety(level)` headroom — **38 % flat** (`FUEL.GAP_SAFETY` 0.62 → `FUEL.GAP_SAFETY_END` 0.62).
+  The two stay separate knobs because `gapSafety` ramps between them, but they are equal now that the
+  depth trend comes from the drain ramp: spending the chain's generosity at depth *and* burning
+  faster at depth is the same lever pulled twice. `src/maze/populate.js` places to it, `walkRefuelChain()` verifies it,
   `tools/validate-mazes.mjs` asserts it for levels 1…30 × 25 seeds, and `src/state/feasibility.test.mjs`
   proves it end-to-end by walking 250 real levels with an autopilot. A level a competent player
   cannot chain refuels through is a **blocker**, not a balance note.
@@ -123,7 +126,11 @@ That is deliberate and is the opposite of a violation: the alternative — the h
 the curve those tools used to carry — is a gate that silently stops testing the shipped game the
 moment balance is re-tuned. The runtime rule is untouched: `src/maze` still may not import
 `src/state`. The same exemption is what lets `src/state`'s `perf.test.mjs` and `feasibility.test.mjs`
-build real mazes (§5); a feasibility proof over fake mazes would prove nothing.
+build real mazes (§5), and what lets `src/ui/audio.test.mjs` import `FUEL`/`PLAYER` from
+`src/state/balance.js` to assert `src/ui`'s mirrored constants against their **source** rather than
+against a second hand-copied literal (§4.6). A feasibility proof over fake mazes would prove
+nothing, and a mirror checked against a copy of itself checks nothing. The runtime rule is
+unchanged for `src/ui` too: `audio.js` and every `src/ui/audio/*.js` still import `src/core` only.
 
 Data flow is **strictly unidirectional**:
 
@@ -304,8 +311,9 @@ reaches `#overlay` and both pointer lock and the virtual stick die silently.
  *   | {type:'swing', hit:boolean}
  *   | {type:'enemyHit', kind:EnemyKind, x:number, y:number, damage:number, killed:boolean}
  *   | {type:'playerHit', kind:EnemyKind, damage:number, x:number, y:number}
- *   | {type:'enemyWake', kind:EnemyKind, x:number, y:number} } GameEvent
- *   (the last four: New Descent, §4.11 — never emitted in `'classic'`)
+ *   | {type:'enemyWake', kind:EnemyKind, x:number, y:number}
+ *   | {type:'enemyWind', kind:EnemyKind, x:number, y:number} } GameEvent
+ *   (the last five: New Descent, §4.11 — never emitted in `'classic'`)
  */
 ```
 
@@ -351,7 +359,8 @@ reaches `#overlay` and both pointer lock and the virtual stick die silently.
   outside `src/state` writes to it. Dispatch during dispatch is queued (FIFO), never re-entrant.
   A throwing reducer or subscriber is caught and recorded in the core error ring buffer; the other
   subscribers still run. A runaway chain is cut off at 4096 actions per outer dispatch.
-- `game.js` — `createInitialState(settings?, best?) → GameState` and `reducer(state, action)`.
+- `game.js` — `createInitialState(settings?, best?, progress?, profiles?) → GameState` and
+  `reducer(state, action)`.
   Both arguments are treated as untrusted (they come from `localStorage`) and sanitised. The
   reducer **never throws for any input**: a non-object action, an unknown type, a NaN `dt`, a null
   input frame or a malformed `levelReady` payload are all ignored.
@@ -403,8 +412,8 @@ reaches `#overlay` and both pointer lock and the virtual stick die silently.
   `sanitizeBest`, `MAP_MODES`, and the new derived helpers `CAP_LEVEL`, `tankSeconds(level)`,
   `drainRate(level)`, `travelTiles(seconds, drain)`, `estimatedPathTiles(level)` and
   `resolveTank(level, offered)`, and `gapSafety(level)` (the refuel-chain headroom multiplier,
-  `FUEL.GAP_SAFETY` 0.7 on level 1 → `FUEL.GAP_SAFETY_END` 0.8 at the cap, applied to
-  `oilTargetGap`). `FUEL.LOW_FRACTION` (0.25) is the `lowFuel` threshold;
+  `FUEL.GAP_SAFETY` 0.62 → `FUEL.GAP_SAFETY_END` 0.62, a flat 38 % of headroom, applied to
+  `oilTargetGap`). `FUEL.LOW_FRACTION` (0.35) is the `lowFuel` threshold;
   `FUEL.OIL_MIN_ROOM` (1 s) is the tank room below which the sim leaves a flask on the floor
   (`feasibility.test.mjs` also models a player who skips off-route flasks for a sip); `LEVEL.DRAIN_RAMP_START` (3) is the last level
   that burns at 1× before `drainRate` climbs by `FUEL.DRAIN_PER_LEVEL` (3.5 %/level, ceiling
@@ -435,10 +444,12 @@ reaches `#overlay` and both pointer lock and the virtual stick die silently.
   `{type:'tick', dt, input:InputFrame, auto?:boolean}` (`auto`: Auto Explore drove this step — §4.10) · `{type:'newGame', seed, mode?:Mode}` (the mode the title row picked — §4.11; omitted keeps the current one) · `{type:'levelReady', data:LevelData}` ·
   `{type:'pause'}` · `{type:'resume'}` · `{type:'nextLevel'}` · `{type:'toTitle'}` ·
   `{type:'setSetting', key, value}` · `{type:'debugWin'}` (headless tools only) ·
-  `{type:'buyUnlock', id}` (title | levelComplete | gameOver; needs the purse and a rank to buy) ·
+  `{type:'buyUnlock', id}` (levelComplete | gameOver; needs the purse and a rank to buy) ·
   `{type:'claimBoon', id}` (levelComplete with an open offer naming `id`) — §4.9 ·
   `{type:'continueRun', save}` (title only; picks a saved run back up) — §4.10.
-  `createInitialState(settings?, best?, progress?)` takes the persisted progress as a third argument.
+  `createInitialState(settings?, best?, progress?, profiles?)` takes the persisted progress as a
+  third argument and the per-mode profiles as a fourth (§4.11; `best`/`progress` become live
+  references into whichever profile is being played, so consumers written against them are unchanged).
 - Phase machine: `title --newGame--> loading --levelReady--> playing <--pause/resume--> paused`;
   `playing --exit reached--> levelComplete --nextLevel--> loading`; `playing --fuel 0--> gameOver --toTitle--> title`.
   In `title` the sim runs an **attract-mode camera** wandering the title maze (main.js dispatches
@@ -706,6 +717,18 @@ reaches `#overlay` and both pointer lock and the virtual stick die silently.
   `internalSize` are reused objects. Never throws: a missing context, a null maze or a NaN time
   degrade to a fog-filled frame.
   `RenderStats = {ms, msAvg, w, h, dpr, sprites, lights, particles, frames}`.
+  **Render budget — stated for the mid-tier device, not only the desktop.** On the 128×128 cap
+  level, with ~820 items and ~1 300 torches live: **world render p99 ≤ 33 ms and average ≤ 12 ms at
+  a 4× CPU throttle**, alongside the desktop budget of full render callback < 8 ms average and
+  world p99 < 16 ms unthrottled. The throttled tail is the load-bearing half — a desktop-only
+  budget cannot fail for a renderer whose worst frames cross the frame boundary on a phone, and
+  nothing did until `tools/verify.mjs` started gating on it (§5). 33 ms is one 30 fps frame;
+  measured 27.7 ms world p99 against a 7.6 ms average at rate 4 on an idle desktop, where the same
+  scene unthrottled is 1.6 ms p99 / 0.95 ms average. **The tail is 3.6× the mean throttled and
+  1.68× unthrottled**, because CPU throttling multiplies the host's GC and compositor work as well
+  as the renderer's: a tighter number here measures the machine, not the code. The remaining
+  in-module work is to bring the throttled p99 down toward the 20 ms the renderer proposed —
+  re-measure first, then set the gate above what was measured.
   **Massive-maze culling — the sprite and light passes are O(sprites near the camera), not
   O(level):**
   - Both gather passes walk a `sprite-index.js` grid instead of the level arrays. The index is
@@ -928,6 +951,12 @@ reaches `#overlay` and both pointer lock and the virtual stick die silently.
   `setVolume(0)` is a hard mute that allocates **no** WebAudio nodes at all.
   Synthesis constants live in the exported `AUDIO` table rather than in `balance.js`, because §2
   forbids `src/ui` from importing `src/state`; they are audio-internal, not gameplay balance.
+  **`audio.js` is now a façade over `src/ui/audio/`** — the public signature above is unchanged and
+  is still the only thing other modules may code against; behind it, `constants.js` (the `AUDIO`
+  table, including the `FUEL.LOW_FRACTION` mirror), `webaudio.js`/`graph.js` (context, buses,
+  limiter), `synth.js`/`voices.js` (oscillators and the voice pool), `cues.js`/`cues-combat.js` (one
+  function per sound), `events.js` (the `GameEvent` → cue router), `rooms.js` (reverb) and
+  `music.js` (the drone). Nothing in `src/ui/audio/` imports outside `src/core`.
 - `format.js` — also gained `formatLabyrinth(cols, rows)` (`128×128` with a real multiplication
   sign), `formatLevelBanner(level, cols, rows)` and `formatUnits(n, unit)`; `formatDistance` now
   groups thousands (`1,240m`), because a walk across a 128-cell maze runs to four figures.
@@ -937,16 +966,23 @@ reaches `#overlay` and both pointer lock and the virtual stick die silently.
   `ROLL.MIN_RATE` units/s).
 - **Mirrored constants:** `src/ui` may not import `src/state`, so `menus.js` mirrors the §1 score
   formulas, the slider ranges of `SETTING_SPEC`, and now **`LEVEL_RULES`** (`BASE_CELLS` 16,
-  `GROWTH` 8, `MAX_CELLS` 128, for the loading banner only); `hud.js` (`LOW_FUEL_FRACTION`) and `audio.js`
-  (`AUDIO.HEART.lowFraction`) both mirror `FUEL.LOW_FRACTION`;
+  `GROWTH` 8, `MAX_CELLS` 128, for the loading banner only); `hud.js` (`LOW_FUEL_FRACTION`) and
+  `src/ui/audio/constants.js` (`AUDIO.HEART.lowFraction` — the audio constants moved out of
+  `audio.js` into the submodule) both mirror `FUEL.LOW_FRACTION`;
   `map.js` mirrors `WORLD.REVEAL_RADIUS`. All of them cross-check against state the sim computed
   (the tally is derived from `run.levelScore`, every other size reading uses the real
   `maze.cols`/`maze.rows`), so a drift shows up as a wrong split or a wrong loading banner, never as
   a wrong total — but they must be updated together with `balance.js`.
-  `FUEL.LOW_FRACTION` is **0.25**: on the tank that is a 23.8 s (level 1) to 37.5 s (cap) warning,
+  `FUEL.LOW_FRACTION` is **0.35**: on the tank that is a 33 s (level 1) to 53 s (cap) warning,
   comfortably more than one `oilTargetGap`, so the sim's `lowFuel` event, the red gauge and the
-  heartbeat ramp all start at the same quarter-tank mark. Retuning it means changing `balance.js`,
-  `hud.js` and `audio.js` **together**.
+  heartbeat ramp all start at the same third-of-a-tank mark. It was 0.25, chosen against the *mean*
+  lowest tank, and a whole descent fired the alarm zero times; `src/state/feasibility.test.mjs` now
+  prints the per-run spread and asserts both that the early floors stay silent and that the deep
+  ones reach it. Retuning it means changing `balance.js`,
+  `hud.js` and `src/ui/audio/constants.js` **together** — and `src/ui/audio.test.mjs` now imports
+  `FUEL`/`PLAYER` from `src/state/balance.js` (a **test-only** import, exempted below alongside
+  `src/state`'s `perf`/`feasibility` tests) and asserts the mirror equals its source, so two of the
+  three can no longer drift apart in silence.
 - **Harness-only, never shipped:** `preview.js` + `preview.html` are the module harness
   (`/src/ui/preview.html?screen=…`), and `preview-nav.js` holds the walk that reaches each
   `?screen=` value. The sub-screens are internal to `menus.js` — there is no `openScreen(id)` in
@@ -1055,9 +1091,16 @@ screen opened" is the kind of thing a gate should assert rather than assume. `hu
 with, `{cornerMap, attack}`, empty when the widget was not drawn. It exists for `tools/shot-ui.mjs`,
 which checks arithmetically that no on-screen button overlaps the corner map: a collision on a phone
 is 40 px of a screenshot nobody looks at twice, and it shipped once already)
-for tools. `inject` merges into the real device frame: axes persist until changed, `lookDX` and
-`pressed` are consumed by the next step exactly like a real device's edges. `?seed=N` pins the run
-seed. `?debug=1` additionally turns on the logger and the HUD's FPS readout. `?fatal=1` throws
+for tools. `inject` merges into the real device frame: axes **and `attackHeld`** persist until
+changed, `lookDX` and `pressed` are consumed by the next step exactly like a real device's edges.
+**The merged frame must declare every field the real one does** — `pollFrame()` builds `injected`
+and `mergedFrame` as complete `InputFrame` literals, never growing a field at merge time, because a
+frame that changes shape in headless mode is a polymorphic object on the hottest path in the game.
+`attackHeld` is why this is written down: it was in neither literal, so under `?headless=1` — every
+tool run — the reducer got `attackHeld: undefined` and `stepSword` could not repeat, and every
+combat number `verify.mjs` ever printed was measuring a sword that could not be held. The shipped
+game returns `real` directly and was never affected, which is exactly what made it invisible.
+§5's held-swing probe is the gate. `?seed=N` pins the run seed. `?debug=1` additionally turns on the logger and the HUD's FPS readout. `?fatal=1` throws
 during boot on purpose, so the failure screen — the one path playing the game cannot reach — can be
 looked at.
 
@@ -1433,9 +1476,11 @@ still the clock and a monster is what makes the clock hurt. An oil flask also me
 `COMBAT.HEAL_PER_OIL`, so the existing economy is the healing economy too.
 
 **Events** (§3 `GameEvent`): `{type:'swing', hit:boolean}`, `{type:'enemyHit', kind, x, y, damage,
-killed}`, `{type:'playerHit', kind, damage, x, y}` and `{type:'enemyWake', kind, x, y}` — the last
-is a creature *noticing* the player, which is the only warning the mode gives before something
-arrives out of the dark, and it is why waking is an event rather than a flag flip. `derived` gains
+killed}`, `{type:'playerHit', kind, damage, x, y}`, `{type:'enemyWake', kind, x, y}` and
+`{type:'enemyWind', kind, x, y}` — the last two are a creature *noticing* the player and a creature
+*winding up* to strike, which are the only warnings the mode gives before something arrives out of
+the dark (and the reason both are events rather than flag flips: `src/ui/audio` voices each one, so
+a player who cannot see the creature can still hear it decide). `derived` gains
 `threat` (0..1, nearest awake enemy's proximity) for audio and the post stack.
 
 **Impact.** A landed blow is not a number going down: it takes `COMBAT.HITSTOP` (0.055 s, 0.1 on a
@@ -1558,9 +1603,18 @@ which is not a death message, it is the wrong death message. `menus.js` picks it
 field: `HEADING_OUT` for `'torch'`, `HEADING_SLAIN` for `'slain'`.
 
 ## 5. Quality gates (automated)
-- `npm test` — every `src/*/*.test.mjs` (node:test) in its own process (**864 tests in 46 files** —
-  core 86, input 105, maze 94, renderer 129, state 210, ui 240).
-  Two of those files, `src/state/perf.test.mjs` and `src/state/feasibility.test.mjs`, import
+- `npm test` — every `src/*/*.test.mjs` (node:test) in its own process (**904 tests in 50 files** —
+  core 86, input 112, maze 94, renderer 135, state 222, ui 255).
+  Four of those files are **`typecheck.test.mjs`**, one per module with a `tsconfig.json`
+  (`src/state`, `src/input`, `src/renderer`, `src/ui`): they run `tsc` over that module's own files
+  and fail on its diagnostics, printing diagnostics from files outside the module as context
+  instead — a gate that goes red for another builder's edit is a gate that gets ignored. This is
+  what makes the `// @ts-check` at the top of every file mean something; there is no build step, so
+  the JSDoc **is** the contract other modules code against, and until this wave nothing ever ran a
+  type checker over it. `typescript` is therefore a declared `devDependency` (the tests skip loudly
+  without it, so a fresh clone still runs green) and `npm run typecheck` runs the same four configs
+  by hand.
+  Two other files, `src/state/perf.test.mjs` and `src/state/feasibility.test.mjs`, import
   `src/maze` as a **test-only** dependency: the §2 runtime rule is unchanged (`src/state` still
   imports only `src/maze/constants.js` at runtime), but a feasibility proof over fake mazes would
   prove nothing. `perf.test.mjs` pins the step cost against the massive-maze curve (a 128×128 level
@@ -1604,10 +1658,18 @@ field: `HEADING_OUT` for `'torch'`, `HEADING_SLAIN` for `'slain'`.
   death spiral cannot),
   a **4× CPU-throttled cap-level phase** (CDP `Emulation.setCPUThrottlingRate`, 10 s, preceded by a
   3 s unthrottled control sample printed beside every failure so a loaded host is distinguishable
-  from a regression) gated at fps ≥ 50, render avg ≤ 12 ms, longest frame gap ≤ 100 ms and
-  ≤ 5 discarded steps,
+  from a regression) gated at fps ≥ 50, render avg ≤ 12 ms, **world render p99 ≤ 33 ms** (the §4.5
+  mid-tier budget — measured here since the phase was written, but ungated until this wave, so a
+  renderer whose worst frames crossed the frame boundary passed a green run), longest frame gap
+  ≤ 100 ms and ≤ 5 discarded steps,
   and the **torch refilling at least twice** with a positive fuel gain (a torch that never refills
   is a countdown, not an economy).
+  A **New Descent phase** runs in every invocation (not behind `--mode combat`: the flag existed
+  and nobody typed it), and inside it a **held-swing probe** — `attackHeld` set once, *zero*
+  presses, ≥ 3 swings in 2 s and 0 after release. It is a separate probe because the fight loop
+  re-presses `attack` four times a second, which fakes a hold out of edges: with `main.js`'s
+  `pollFrame()` dropping `attackHeld` the fight loop reported 22 swings while the real held sword
+  swung **0**, and no gate noticed for the whole of New Descent (§4.7).
   The wall-clock budgets for clearing a level are 400 s / 500 s: level 1 is now a ~290-tile maze
   that the autopilot walks in ~150 s. Those are test budgets, not gameplay targets — the gameplay
   budget is the torch, and it is gated separately.

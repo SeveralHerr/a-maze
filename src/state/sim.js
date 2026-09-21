@@ -486,7 +486,10 @@ export function solidAt(tiles, w, h, tx, ty) {
  * component into the wall is removed, the component along it survives.
  *
  * If the centre starts inside a solid tile (a level authored badly, or a teleport), the body is
- * allowed to move freely until it is out — failing open beats trapping the player forever.
+ * allowed to move freely until it is out — failing open beats trapping the player forever. That
+ * licence stops at the border: a centre that is *outside* the map is clamped back to the nearest
+ * legal position and the move ends there, because out of bounds reads as solid everywhere and an
+ * unconditional free move would never terminate (the body would drift away and never re-enter).
  *
  * This is the public, argument-passing form (ARCHITECTURE.md §4.2) for tools and tests. The sim's
  * own hot paths call `moveCircleIO`, which is the same solver with its floats passed through a typed
@@ -569,8 +572,32 @@ function moveCircleIO(tiles, w, h, io) {
   const r2 = r * r;
 
   for (let i = 0; i < n; i++) {
+    const tcx = Math.floor(cx);
+    const tcy = Math.floor(cy);
     // Escape hatch: a centre inside a wall has no valid resolution, so let it walk out.
-    if (solidAt(tiles, w, h, Math.floor(cx), Math.floor(cy))) {
+    //
+    // But `solidAt` reports every out-of-bounds tile as solid, so taken unconditionally the hatch
+    // has no termination condition once the centre crosses the border: every tile it then stands on
+    // is "solid", it free-moves for ever, and it can never come back — which silently breaks this
+    // file's own coordinate invariant that the body can never leave the map. Measured before this
+    // fix: a 1×1 all-wall map left the player at x = 1.24, off the world.
+    //
+    // So the hatch is only for being inside the map and inside rock. Outside the map there IS a
+    // valid resolution — the nearest legal centre — so clamp to it and stop: failing open must not
+    // mean failing outward.
+    if (tcx < 0 || tcy < 0 || tcx >= w || tcy >= h) {
+      const hiX = w - r;
+      const hiY = h - r;
+      cx = cx < r ? r : cx > hiX ? hiX : cx;
+      cy = cy < r ? r : cy > hiY ? hiY : cy;
+      // A map narrower than the body has no legal centre at all; the midpoint is the least wrong
+      // answer and, unlike the clamp above, cannot land outside the map.
+      if (hiX < r) cx = w * 0.5;
+      if (hiY < r) cy = h * 0.5;
+      blocked |= 3;
+      break;
+    }
+    if (solidAt(tiles, w, h, tcx, tcy)) {
       cx += sx;
       cy += sy;
       continue;
@@ -1296,8 +1323,12 @@ export function stepPlayingBody(state, input) {
     }
     run.levelTime += dt;
     run.totalTime += dt;
-    run.fuel -= dt * FUEL.DRAIN * sim.drain;
-    if (run.fuel < 0) run.fuel = 0;
+    // The same settle the unfrozen path runs — drain, Siphon pour, low-fuel one-shot — not a
+    // hand-copied subset of it. It used to be the bare drain line, which meant a torch crossing
+    // `FUEL.LOW_FRACTION` during a two- or three-frame freeze announced nothing, and the Siphon
+    // stopped pouring mid-fight. `input.auto` is not consulted: Auto Explore does not fight.
+    fuelDt[0] = dt;
+    settleFuel(state, false);
     if (run.iframes > 0) {
       run.iframes -= dt;
       if (run.iframes < 0) run.iframes = 0;
@@ -1309,6 +1340,10 @@ export function stepPlayingBody(state, input) {
       combatDt[0] = dt;
       stepWeapon(state);
     }
+    // …and the run can end here. The fuel-out and death tests used to live *below* this early
+    // return, so a torch that died during a freeze kept the run alive until the next unfrozen step
+    // and a killing blow landed inside its own hitstop did not register until the freeze lifted.
+    endRunIfSpent(state);
     updateDerived(state);
     return;
   }
@@ -1476,27 +1511,8 @@ export function stepPlayingBody(state, input) {
   }
 
   // ── Fuel ─────────────────────────────────────────────────────────────────────────────────
-  // Auto Explore walks at the title camera's pace, about half the walking speed; a torch burning at
-  // the full rate would make every tile cost twice the oil the level's flask chain is built for.
-  run.fuel -= dt * FUEL.DRAIN * sim.drain * (input.auto === true ? AUTO_DRAIN_SCALE : 1);
-  if (run.fuel < 0) run.fuel = 0;
-  // Siphon (§4.9): the stored overflow pours back in while the tank is below half.
-  if (run.reserve > 0 && run.fuelMax > 0 && run.fuel < run.fuelMax * SIPHON.POUR_BELOW) {
-    let pour = SIPHON.POUR_RATE * dt;
-    if (pour > run.reserve) pour = run.reserve;
-    run.reserve -= pour;
-    run.fuel += pour;
-  }
-  if (run.fuelMax > 0) {
-    if (sim.lowFuelArmed) {
-      if (run.fuel <= run.fuelMax * FUEL.LOW_FRACTION) {
-        sim.lowFuelArmed = false;
-        state.events.push({ type: 'lowFuel' });
-      }
-    } else if (run.fuel > run.fuelMax * FUEL.REARM_FRACTION) {
-      sim.lowFuelArmed = true; // re-armed by an oil flask; hysteresis stops cue flutter
-    }
-  }
+  fuelDt[0] = dt;
+  settleFuel(state, input.auto === true);
 
   // ── Exit, then fuel-out ──────────────────────────────────────────────────────────────────
   revealAround(state);
@@ -1507,12 +1523,80 @@ export function stepPlayingBody(state, input) {
     updateDerived(state);
     return;
   }
-  // Health runs out the same way the torch does — through `endRun`, so one code path ends a run and
-  // the score summary, the record and the saved run all behave identically however it ended.
-  if (isPlayerDead(state)) {
-    endRun(state, 'slain');
+  if (endRunIfSpent(state)) {
     updateDerived(state);
     return;
+  }
+
+  updateDerived(state);
+}
+
+/**
+ * This step's `dt` for {@link settleFuel}, handed over through a typed-array slot rather than as a
+ * call argument — the same rule, and the same measured reason, as `stepDt` and `combat.js`'s
+ * `combatDt`: a non-integer passed to a function the compiler declines to inline is boxed into a
+ * fresh HeapNumber on every call. Extracting `settleFuel` with a plain `dt` parameter cost
+ * 8 B/tick turning and 11.5 B/tick walking under `--no-turbo-inlining`, which `perf.test.mjs`
+ * caught immediately.
+ * @type {Float64Array}
+ */
+const fuelDt = new Float64Array(1);
+
+/**
+ * Advance the torch by one step: drain, Siphon pour, and the one-shot `lowFuel` alarm.
+ *
+ * Factored out because the hitstop branch of `step` needs *exactly* this and used to carry a
+ * hand-copied subset (the drain line only) — so the alarm and the Siphon silently stopped for the
+ * two or three frames a landed blow freezes. One settle, two callers, no way for them to drift.
+ *
+ * Allocation-free, and `dt` arrives in `fuelDt[0]` rather than as an argument for the reason that
+ * array documents: `perf.test.mjs` measured 8 B/tick of boxing the moment this was extracted with a
+ * plain `(state, dt, auto)` signature. The `boolean` is safe to pass; only the double is not.
+ * It pushes one event object, only on the step the alarm crosses.
+ * @param {SimState} state
+ * @param {boolean} auto Auto Explore drove this step
+ * @returns {void}
+ */
+function settleFuel(state, auto) {
+  const dt = fuelDt[0];
+  const run = state.run;
+  // Auto Explore walks at the title camera's pace, about half the walking speed; a torch burning at
+  // the full rate would make every tile cost twice the oil the level's flask chain is built for.
+  run.fuel -= dt * FUEL.DRAIN * state.sim.drain * (auto ? AUTO_DRAIN_SCALE : 1);
+  if (run.fuel < 0) run.fuel = 0;
+  // Siphon (§4.9): the stored overflow pours back in while the tank is below half.
+  if (run.reserve > 0 && run.fuelMax > 0 && run.fuel < run.fuelMax * SIPHON.POUR_BELOW) {
+    let pour = SIPHON.POUR_RATE * dt;
+    if (pour > run.reserve) pour = run.reserve;
+    run.reserve -= pour;
+    run.fuel += pour;
+  }
+  if (run.fuelMax > 0) {
+    if (state.sim.lowFuelArmed) {
+      if (run.fuel <= run.fuelMax * FUEL.LOW_FRACTION) {
+        state.sim.lowFuelArmed = false;
+        state.events.push({ type: 'lowFuel' });
+      }
+    } else if (run.fuel > run.fuelMax * FUEL.REARM_FRACTION) {
+      state.sim.lowFuelArmed = true; // re-armed by an oil flask; hysteresis stops cue flutter
+    }
+  }
+}
+
+/**
+ * End the run if the player is out of health or out of torch, honouring Ember Reserve.
+ *
+ * Health runs out the same way the torch does — through `endRun` — so one code path ends a run and
+ * the score summary, the record and the saved run all behave identically however it ended. Shared
+ * with the hitstop branch so a run can also end during a freeze.
+ * @param {SimState} state
+ * @returns {boolean} true if the run ended (the caller should stop stepping)
+ */
+function endRunIfSpent(state) {
+  const run = state.run;
+  if (isPlayerDead(state)) {
+    endRun(state, 'slain');
+    return true;
   }
   if (run.fuel <= 0) {
     // Ember Reserve (§4.9): once per level the dead torch rekindles instead of ending the run.
@@ -1521,14 +1605,12 @@ export function stepPlayingBody(state, input) {
       run.emberUsed = true;
       run.fuel = ember;
       state.events.push({ type: 'ember', seconds: ember });
-    } else {
-      endRun(state);
-      updateDerived(state);
-      return;
+      return false;
     }
+    endRun(state);
+    return true;
   }
-
-  updateDerived(state);
+  return false;
 }
 
 // ─── Chalk (ARCHITECTURE.md §4.9) ────────────────────────────────────────────────────────────

@@ -11,7 +11,9 @@ tool dependency). `index.html` loads `src/main.js`. Deployed to itch.io
 ## Commands
 ```sh
 npm run serve                     # static dev server http://localhost:5173 — keep it running
-npm test                          # every src/*/*.test.mjs in its own Node process (864 tests in 46 files)
+npm test                          # every src/*/*.test.mjs in its own Node process (904 tests in 50 files)
+npm run typecheck                 # tsc -p over src/state, src/input, src/renderer, src/ui (JSDoc
+                                  #   contracts are enforced; each module also gates it in a test)
 node tools/validate-mazes.mjs     # 81k mazes + the 750-level campaign incl. the refuel chain; --quick
 node tools/stress.mjs             # extreme grid sizes + the gameplay maximum + leak loops; --quick
 node tools/shot-ui.mjs --tag x     # phone/landscape/desktop UI shots → logs/ui-x/ + an OVERLAP report
@@ -30,6 +32,14 @@ and `/src/ui/preview.html` (module harnesses).
 ## Rules that are not obvious from the code
 - `ARCHITECTURE.md` is the binding contract (types, signatures, allowed imports). Change it first, then code.
 - **Module isolation:** a builder edits only its own `src/<module>/`. `src/main.js`, `index.html`, `styles.css`, `tools/`, `ARCHITECTURE.md` and cross-module seams are integrator territory.
+- **One working tree, several builders.** Parallel builders share this checkout, so another agent's
+  `git stash`/`git reset` can wipe your uncommitted work without warning — it happened in the state
+  wave, and the tell is `git status` not listing a file you just edited. Copy your folder to the
+  scratchpad before any long editing run, recover with `git checkout stash@{0} -- src/<yours>/`
+  (your folder only — the stash holds everyone's work), and **never** restore a scripted mutation
+  with `git checkout`: read the file into memory and write the original back in a `finally`.
+  Perf and browser gates measure the machine, not the code, while other builders are running:
+  check the load before believing a timing failure. Skill: `shared-worktree-guard`.
 - `src/core`, `src/maze`, `src/state` must run in Node (no DOM at import time).
 - The reducer mutates store-owned state in place; renderer/ui/audio are read-only consumers.
 - Zero allocations per frame in the raycaster and sim hot paths; all tuning numbers live in `src/state/balance.js`; all colours in `src/renderer/palette.js`.
@@ -69,7 +79,7 @@ Immediately before implementing any prompts set up the following tasks as a chec
 - Double Loop Learning
 - Canary
 
-
+p///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 ## Preparatory Unit Test Coverage
 Ensure the area that will be changed has approrpriate characterization tests making it safe to refactor.
 Ensure characterization tests pass before starting any refactoring. 
@@ -104,11 +114,39 @@ you think. Three ways this has actually gone wrong here:
   an older tag to illustrate a newer claim.
 - **Look at the artefact at the scale its defects live at.** Sprite art reviewed at sheet scale
   is not reviewed; see the `pixel-art-texel-review` skill.
+- **A screenshot of a gated feature shows the gate, not the feature.** All four of `verify.mjs`'s
+  map shots — `fullmap`, `minimap`, `cap-map-full-explored`, `cap-map-corner-explored` — had never
+  once contained a map. The harness set `mapMode` and even filled the `explored` grid by hand, but
+  the map is gated on `run.mapFound` (§4.8) and the autopilot rarely finds the scroll, so every
+  shot was a picture of a corridor. Four names promised evidence that could not exist. When you
+  stage a screenshot, stage **every** precondition the feature is behind, and confirm the artefact
+  actually contains the subject — a shot named for a thing is not a shot of it.
+- **An allow-list that matches nothing is armed, not inert.** A suppression written to "stop
+  matching once the contract lands" does exactly that — and then silently re-arms if the contract
+  regresses, turning a red test green with a diagnostic nobody reads. When the gap it named is
+  closed, delete it in the same change.
 - **A PASSING gate is guilty too.** `tools/shot-ui.mjs`'s first run reported "0 overlapping
   control pair(s)" for a screen whose buttons were sitting squarely on the minimap: it read
   `r.width` on a rect that reports `w`. A green result from a gate you have never seen go red is
   not evidence. Before trusting a new check, make it fail on purpose — run it against the commit
   the bug is still in.
+- **An average cannot answer a threshold question.** `FUEL.LOW_FRACTION` was set twice against the
+  *mean* lowest tank and the alarm fired zero times in a whole descent; a reviewer's suggested 0.45
+  was reasoned the same way and would have fired on the early floors the curve promises are
+  generous. Both died the moment `feasibility.test.mjs` printed the per-run **spread**
+  (early 0.388–0.810, deep 0.284–0.645). A threshold is crossed by individuals, so tune it against
+  min/max per run, report hit rate as *runs that saw it / runs*, and assert both promises — fires
+  where it must, silent where it must be. Skill: `threshold-from-tails`.
+- **A deleted assertion IS the root cause.** The guard for that alarm had existed and was removed
+  with the note "the easier curve was accepted", which is exactly why the regression was silent for
+  two waves. When a gate is in the way, the question is whether the promise still holds — not
+  whether the line can go. Restore a deleted guard before fixing the value it guarded.
+- **A gate must read the thing it guards, not a copy of it.** A hand-written list of constants,
+  files or union members beside the real one is decoration: the drift arrives in the member nobody
+  transcribed. Derive the list from the export or the directory, and add a **floor** assertion
+  (`>= 4`, never `=== 6`) so an extraction that silently matches nothing fails instead of passing
+  vacuously. Deriving the FUEL list this way immediately exposed a regex bug the hand-written list
+  had hidden. Skill: `contract-derived-gates`.
 
 ## Layout is arithmetic, not photography
 A screenshot answers "does this look wrong" only if the defect happens to be where you looked.
@@ -127,6 +165,20 @@ swing feedback — were invisible to 864 passing tests and visible in the first 
 a look at the real thing, at the real viewport, in each state the change touches (both
 orientations, both modes, mid-run *and* end-of-run), and write the test once the screenshot has
 told you what to assert.
+
+## A long gate run must survive being interrupted
+The gauntlet writes nothing durable until its integrator commits, so a run stopped partway — on
+usage, on a timeout, on a crash — leaves a large uncommitted diff that no gate has re-verified
+and that `docs/STATUS.json` knows nothing about. Two rules follow:
+- **Isolate the fan-out.** Parallel builders sharing one checkout is the cause, not the symptom;
+  the fix is `isolation: "worktree"` on the builder agents in `.claude/workflows/gauntlet.js`,
+  not a discipline note asking each agent to be careful. A workaround that depends on every
+  participant remembering it is not a control. See `shared-worktree-guard` for the recovery path.
+- **Checkpoint per module, not per wave.** A builder that finishes should commit its own folder
+  behind its own green gates, so an interrupted run degrades to "fewer modules done" instead of
+  "one unreviewable 46-file diff". Score, fix, verify, commit — then the next module.
+Corollary for reporting: when a run is cut short, say which gates *did not run*. "Tests are
+green" is true and misleading if `verify.mjs`, the stress gate and the re-score never happened.
 
 ## Single Loop Learning
 Learn from the tasks you complete:

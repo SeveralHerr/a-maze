@@ -533,6 +533,62 @@ test('a locked map draws nothing in corner or full and lays out exactly as for o
   });
 });
 
+test('rects().cornerMap is owned by the frame: null on every frame the window was not drawn', () => {
+  // The gate `tools/shot-ui.mjs` runs — "does a touch button cover the corner map" — is only worth
+  // anything if the rect it reads is this frame's. `drawCorner` used to be the only code that
+  // cleared it, so on a frame that never reached the call the rect kept its last drawn value and
+  // the check ran against a phantom 130×130 window on the game-over screen, with the map off and
+  // with the map locked. CLAUDE.md: "A PASSING gate is guilty too."
+  withRaster(() => {
+    for (const [w, h, dpr] of [[390, 844, 3], [1280, 720, 1]]) {
+      // Driven through `settings.mapMode`, not the harness's forced mode, so the mode really can
+      // change between two frames of one HUD — which is the case that went wrong.
+      /** @returns {{hud:any, state:any}} */
+      const drawn = () => {
+        const hud = createHud(drawableCanvas(w, h));
+        hud.resize(w, h, dpr);
+        const state = playingState({ mapFound: true });
+        state.settings.mapMode = 'corner';
+        hud.render(state, null, 0);
+        return { hud, state };
+      };
+
+      // Sanity: a playing frame in 'corner' with the scroll found reports a real box.
+      const base = drawn();
+      const live = base.hud.rects().cornerMap;
+      assert.ok(live !== null && live.w > 0 && live.h > 0, `${w}×${h}: the drawn window is reported`);
+      base.hud.dispose();
+
+      // …and each of the three frames that draw no window reports nothing, after one that did.
+      /** @param {string} what @param {(hud:any, state:any) => void} change */
+      const goesQuiet = (what, change) => {
+        const { hud, state } = drawn();
+        assert.notEqual(hud.rects().cornerMap, null, `${w}×${h}: ${what} — sanity, it was drawn first`);
+        change(hud, state);
+        hud.render(state, null, 0);
+        assert.equal(
+          hud.rects().cornerMap,
+          null,
+          `${w}×${h}: ${what} draws no corner map, so rects().cornerMap must be null`,
+        );
+        hud.dispose();
+      };
+      goesQuiet('game over', (hud, state) => {
+        state.phase = 'gameOver';
+      });
+      goesQuiet('the map switched off', (hud, state) => {
+        state.settings.mapMode = 'off';
+      });
+      goesQuiet('the map still locked', (hud, state) => {
+        state.run.mapFound = false;
+      });
+      goesQuiet('the full map open', (hud, state) => {
+        state.settings.mapMode = 'full';
+      });
+    }
+  });
+});
+
 test('unlocking shows everything explored while locked on that frame, with one catch-up scan', () => {
   withRaster(() => {
     const hud = createHud(drawableCanvas(1280, 720), { map: 'corner' });

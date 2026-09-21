@@ -339,7 +339,28 @@ test('the map scroll is a dim, solid, still parchment roll with a red ribbon (§
 });
 
 /**
- * Rows of a wall texture that are course joints: most of the row is dark mortar.
+ * Luminance of stone ramp step `k`.
+ * @param {number} k
+ * @returns {number}
+ */
+function stoneLum(k) {
+  const i = RAMPS.stone[k];
+  return 0.299 * PALETTE_RGB[i * 3] + 0.587 * PALETTE_RGB[i * 3 + 1] + 0.114 * PALETTE_RGB[i * 3 + 2];
+}
+
+/**
+ * The painter's contract: the joint grid owns stone steps 0–2 and a block face never goes below
+ * step 3 (`FACE_MIN_STEP` in `textures.js`). Anything at or above this luminance is face.
+ *
+ * DERIVED, not guessed, and that matters — the old classifier was a hard-coded `45`, which falls
+ * between step 1 (L36) and step 2 (L51), i.e. *inside* the mortar bed. Half of every joint row was
+ * therefore counted as face and half of every dark face as mortar, which is why neither of the two
+ * tests below could see a joint band that had grown to 5 texels of a 16-texel course.
+ */
+const FACE_LUM = (stoneLum(2) + stoneLum(3)) / 2;
+
+/**
+ * Rows of a wall texture that are course joints: most of the row is joint-toned.
  * @param {Uint8Array} indices
  * @returns {number[]} joint row indices
  */
@@ -348,7 +369,7 @@ function mortarRows(indices) {
   const rows = [];
   for (let y = 0; y < SIZE; y++) {
     let dark = 0;
-    for (let x = 0; x < SIZE; x++) if (lum(indices, x, y) < 45) dark++;
+    for (let x = 0; x < SIZE; x++) if (lum(indices, x, y) < FACE_LUM) dark++;
     if (dark > SIZE * 0.6) rows.push(y);
   }
   return rows;
@@ -358,23 +379,24 @@ test('every wall variant puts its bed joints on the same rows, so courses run un
   // The variants used to carry their own course phases (and the raycaster slid tiles vertically) to
   // stop lit bevels fusing into rails down a corridor; the joints then jumped height at every tile
   // seam. Now the rails are broken per block (bevel strength, tone, grain) and the joints must agree.
-  // The shared table is four 16-texel courses starting on row 8, with the 3-texel mortar bed at the
-  // bottom of each: joints on rows 5-7, 21-23, 37-39 and 53-55.
+  // The shared table is four 16-texel courses starting on row 8, with the 2-texel bed joint at the
+  // bottom of each: joints on rows 6-7, 22-23, 38-39 and 54-55.
   const phase = (/** @type {number} */ y) => (y - 8) & 15;
-  const joint = (/** @type {number} */ y) => phase(y) >= 13;
+  const joint = (/** @type {number} */ y) => phase(y) >= 14;
   for (const i of [0, 1, 2, 3]) {
     const rows = mortarRows(set.wall[i].indices);
-    // Every row that reads as a joint must be on (or, for the two dark block-bottom shading rows,
-    // directly above) the shared bed — no variant may put a joint anywhere else. On a course of
-    // dark-toned blocks both shading rows read as dark, hence phase 11.
-    for (const r of rows) assert.ok(phase(r) >= 11, `wall[${i}] has a joint on row ${r}, off the shared courses`);
+    // Every row that reads as a joint must be ON the shared bed — no variant may put one anywhere
+    // else, and no *face* row may read as one either. The old bound allowed phase 11, three rows of
+    // slack, because the face painter floored its two shading rows onto the bed's own tones and they
+    // read as joint; with `FACE_MIN_STEP` they cannot, so this is now exact.
+    for (const r of rows) assert.ok(phase(r) >= 14, `wall[${i}] has a joint on row ${r}, off the shared courses`);
     if (i < 2) {
       // Moss hides some mortar on the mossy and vined variants. The plain wall must show every joint
       // row; the cracked one carries a trace of moss (0.12) that may creep over part of one joint
-      // (its three rows), never more.
+      // (its two rows), never more.
       let missing = 0;
       for (let y = 0; y < SIZE; y++) if (joint(y) && !rows.includes(y)) missing++;
-      assert.ok(missing <= (i === 0 ? 0 : 3), `wall[${i}] is missing ${missing} joint rows (${rows.join(',')})`);
+      assert.ok(missing <= (i === 0 ? 0 : 2), `wall[${i}] is missing ${missing} joint rows (${rows.join(',')})`);
     } else {
       assert.ok(rows.length >= 6, `wall[${i}] shows too few joints (${rows.join(',')})`);
     }
@@ -384,6 +406,8 @@ test('every wall variant puts its bed joints on the same rows, so courses run un
   // A joint there is a dead-straight line across every wall on screen (it shipped once), so the rows
   // around the eye line must be block face.
   for (let y = 29; y <= 35; y++) assert.ok(!plain.includes(y), `a course joint sits at eye level (row ${y})`);
+  // …and the bed is exactly two texels of every 16-texel course, not three and not five.
+  assert.equal(plain.length, 8, `the plain wall shows ${plain.length} joint rows, not 4 courses × 2 (${plain.join(',')})`);
   // The bond still wraps: the course that starts on row 56 continues through row 0.
   assert.ok(!plain.includes(0) && !plain.includes(SIZE - 1), 'the wrapping course must be continuous block face');
 });
@@ -447,7 +471,7 @@ test('wall blocks are landscape, not square, and not slabs', () => {
     let run = 0;
     // Walk twice around the row so a run crossing the wrap is counted whole.
     for (let x = 0; x < SIZE * 2; x++) {
-      const face = lum(indices, x & (SIZE - 1), mid) >= 45;
+      const face = lum(indices, x & (SIZE - 1), mid) >= FACE_LUM;
       if (face) run++;
       else {
         if (run > 0 && x - run >= SIZE >> 1 && x - run < SIZE + (SIZE >> 1)) runs.push(run);
@@ -469,20 +493,163 @@ test('wall blocks are landscape, not square, and not slabs', () => {
   );
 });
 
-test('walls use the whole stone ramp (blocks, mortar and bevels are all present)', () => {
+test('walls use the whole stone ramp, and no variant is a ramp step off its siblings', () => {
   // A wall that came out flat would still pass every structural test above, so assert the tonal
-  // spread the art direction calls for: dark mortar, mid faces and light bevels.
-  const hist = new Set(set.wall[0].indices);
-  assert.ok(hist.size >= 8, `wall[0] uses only ${hist.size} colours — too flat for stonework`);
-  let dark = 0;
-  let light = 0;
-  for (const idx of set.wall[0].indices) {
-    const l = 0.299 * PALETTE_RGB[idx * 3] + 0.587 * PALETTE_RGB[idx * 3 + 1] + 0.114 * PALETTE_RGB[idx * 3 + 2];
-    if (l < 45) dark++;
-    else if (l > 120) light++;
+  // spread the art direction calls for: dark joints, mid faces and light bevels.
+  //
+  // BOTH ends, and this is the point. The old version of this test had only lower bounds —
+  // `dark > 5 %` and `light > 5 %` — so a wall that was far TOO dark passed it unchanged: dark at
+  // 47 % is as green as dark at 6 %. It duly stayed green while `baseT`'s ±0.25 spread, drawn
+  // independently for only ~9 interior blocks a variant, put wall[0]'s median texel luminance a
+  // whole ramp step (51) below wall[1..3]'s (73). The raycaster picks the variant per tile by hash,
+  // so a corridor alternated tile by tile between light stone and near-black and read as patchwork.
+  for (let v = 0; v < 4; v++) {
+    const ix = set.wall[v].indices;
+    // Distinct FACE tones, not distinct colours: the colour count moves whenever the joint grid or
+    // the moss does, which is not what "flat" means.
+    /** @type {Set<number>} */
+    const faceSteps = new Set();
+    let dark = 0;
+    let light = 0;
+    for (const idx of ix) {
+      const step = RAMPS.stone.indexOf(idx);
+      if (step >= 3) faceSteps.add(step);
+      const l = 0.299 * PALETTE_RGB[idx * 3] + 0.587 * PALETTE_RGB[idx * 3 + 1] + 0.114 * PALETTE_RGB[idx * 3 + 2];
+      if (l < FACE_LUM) dark++;
+      else if (l > 120) light++;
+    }
+    assert.ok(faceSteps.size >= 5, `wall[${v}] paints its faces in only ${faceSteps.size} tones — too flat for stonework`);
+    assert.ok(dark > AREA * 0.05, `wall[${v}] has no joint grooves`);
+    assert.ok(light > AREA * 0.05, `wall[${v}] has no lit block faces`);
+    // The UPPER bound the old test was missing: a wall that is mostly joint is not masonry. Two
+    // texels of every 16-texel course plus a one-texel head joint every ~21 is ~17 %; 28 % is the
+    // band the reference's masonry sits in, and the shipped-and-failing build measured 41-55 %.
+    assert.ok(dark < AREA * 0.28, `wall[${v}] is ${((dark / AREA) * 100) | 0} % joint tone — tiles on a mesh, not masonry`);
   }
-  assert.ok(dark > AREA * 0.05, 'no mortar grooves');
-  assert.ok(light > AREA * 0.05, 'no lit block faces');
+  // Cross-variant parity: every variant's median must land in the same band, and the spread across
+  // the four must be under one ramp step (the smallest difference a player could read as patchwork).
+  const medians = [0, 1, 2, 3].map((v) => {
+    const l = Array.from(set.wall[v].indices, (idx) =>
+      0.299 * PALETTE_RGB[idx * 3] + 0.587 * PALETTE_RGB[idx * 3 + 1] + 0.114 * PALETTE_RGB[idx * 3 + 2],
+    ).sort((a, b) => a - b);
+    return l[l.length >> 1];
+  });
+  for (const [v, m] of medians.entries()) {
+    assert.ok(m >= 80 && m <= 130, `wall[${v}]'s median texel luminance is ${m.toFixed(0)}, outside the 80-130 band`);
+  }
+  const spread = Math.max(...medians) - Math.min(...medians);
+  const oneStep = stoneLum(5) - stoneLum(4);
+  assert.ok(
+    spread < oneStep,
+    `variant medians span ${spread.toFixed(0)} luminance (${medians.map((m) => m.toFixed(0)).join('/')}) — over one ramp step (${oneStep.toFixed(0)}), so a corridor reads as patchwork`,
+  );
+});
+
+test('the dark band between two courses is at most 3 texels of 16', () => {
+  // THE defect this wave was failed for. `paintBlock` darkened the last TWO rows and columns of
+  // every face and floored the result at ramp step 2 — one step above the bed's own steps 0-1 — so
+  // the contiguous dark band was 2 shadow + 3 bed = 5 texels of a 16-texel course (31 %), against
+  // ~10-13 % measured off the reference plate's masonry. Rendered, that is not coursed stone: it is
+  // light tiles floating on a near-black mesh, and it was the dominant read in every shipped frame.
+  //
+  // Walk each column of each variant twice round (so a run crossing the wrap is counted whole) and
+  // measure the longest run of joint-toned texels. Head-joint columns — the ~1 in 21 that ARE a
+  // vertical joint top to bottom — are excluded; this measures the band a block face sits between.
+  const stone = Array.from(RAMPS.stone);
+  // The last bed row of each of the four courses (`COURSES` starts at row 8 with a 16-texel pitch).
+  const BEDS = [7, 23, 39, 55];
+  for (let v = 0; v < 4; v++) {
+    const ix = set.wall[v].indices;
+    const isJoint = (/** @type {number} */ x, /** @type {number} */ y) => {
+      const step = stone.indexOf(ix[((y & (SIZE - 1)) << 6) | (x & (SIZE - 1))]);
+      return step >= 0 && step <= 2;
+    };
+    /** @type {number[]} */
+    const bands = [];
+    for (let x = 0; x < SIZE; x++) {
+      for (const bed of BEDS) {
+        // Skip a column that is a HEAD joint here: it is a vertical joint by design, not the band
+        // between two faces, and it is what makes a naive longest-run measurement useless.
+        if (isJoint(x, bed - 8) || isJoint(x, bed + 8)) continue;
+        let run = 0;
+        for (let y = bed; run <= SIZE && isJoint(x, y); y--) run++;
+        for (let y = bed + 1; run <= SIZE && isJoint(x, y); y++) run++;
+        bands.push(run);
+      }
+    }
+    bands.sort((a, b) => a - b);
+    const median = bands[bands.length >> 1];
+    const worst = bands[bands.length - 1];
+    assert.ok(
+      median <= 3,
+      `wall[${v}]'s course band is ${median} of 16 texels (${((median / 16) * 100) | 0} %) — the reference's is 10-13 %`,
+    );
+    assert.ok(worst <= 4, `wall[${v}]'s worst course band is ${worst} texels — a face is dissolving into the joint grid`);
+    // Coverage last, so a band failure reports the band rather than the sample count: when the bond
+    // is this broken, most columns are joint-toned and the head-joint filter rejects them.
+    assert.ok(bands.length > SIZE * 2, `wall[${v}] gave only ${bands.length} face-to-face joints to measure`);
+  }
+});
+
+test('no world surface wears the ordered dither as a visible chessboard', () => {
+  // `rampPickChunky` resolves a tone between two ramp steps with a 2x2 ordered dither. That is the
+  // right tool for a gradient at low magnification and the wrong one anywhere a texel is six or more
+  // screen pixels, because the two alternating steps stop reading as a blend and start reading as a
+  // chessboard painted on the stone. The wall painter documents this at `rampPickFlat` and avoids
+  // it for its block faces and its bed joint — but the floor's wet sheen and the ceiling's plank
+  // grain still went through the dithered pick, and the near floor and near ceiling are exactly the
+  // surfaces that cover hundreds of screen pixels at exactly that range.
+  //
+  // Invisible above ~2x magnification, so it is counted rather than looked at: a 2x2 quad of two
+  // alternating indices (a == d, b == c, a != b) is a dither cell and nothing else produces one in
+  // quantity. Measured before the fix: floor 215/172/158, ceiling 135/131. After: 28/23/11, 12/5.
+  /** @param {Uint8Array} ix @returns {number} */
+  const ditherQuads = (ix) => {
+    let n = 0;
+    for (let y = 0; y < SIZE; y++) {
+      for (let x = 0; x < SIZE; x++) {
+        const a = ix[(y << 6) | x];
+        const b = ix[(y << 6) | ((x + 1) & (SIZE - 1))];
+        const c = ix[(((y + 1) & (SIZE - 1)) << 6) | x];
+        const d = ix[(((y + 1) & (SIZE - 1)) << 6) | ((x + 1) & (SIZE - 1))];
+        if (a !== b && a === d && b === c) n++;
+      }
+    }
+    return n;
+  };
+  for (const key of SURFACE_KEYS) {
+    for (const [v, tex] of set[key].entries()) {
+      const n = ditherQuads(tex.indices);
+      assert.ok(
+        n <= 60,
+        `${key}[${v}] carries ${n} ordered-dither cells — a visible chessboard at the range this surface is viewed from`,
+      );
+    }
+  }
+});
+
+test('a joint keeps a readable separation from fog, so a corridor does not crush to black', () => {
+  // The distance half of the same defect. The bed used to be painted at `rampPickFlat(stone, 0.015 +
+  // n * 0.14)`, which quantises to steps 0-1 only: #11161f (L22) and #1d2433 (L36). The fog colour
+  // is #0a0e18 (L14), and level 0 of every tint block of the raycaster's colormap IS that fog
+  // colour — so the joints were 8 and 22 luminance units above pure fog while the faces sat at
+  // L51-L204. The joints crushed to fog several tiles before the faces did and the wall stopped
+  // being masonry: disconnected light patches on black.
+  //
+  // Measured on the texture rather than on a frame, because this is a property of the paint — the
+  // colormap can only scale what it is handed. `raycaster.test.mjs` checks the rendered consequence.
+  const fogLum =
+    0.299 * PALETTE_RGB[C.fog * 3] + 0.587 * PALETTE_RGB[C.fog * 3 + 1] + 0.114 * PALETTE_RGB[C.fog * 3 + 2];
+  for (let v = 0; v < 4; v++) {
+    const lums = Array.from(set.wall[v].indices, (idx) =>
+      0.299 * PALETTE_RGB[idx * 3] + 0.587 * PALETTE_RGB[idx * 3 + 1] + 0.114 * PALETTE_RGB[idx * 3 + 2],
+    ).sort((a, b) => a - b);
+    const p02 = lums[Math.floor(lums.length * 0.02)];
+    assert.ok(
+      p02 >= fogLum * 2,
+      `wall[${v}]'s darkest 2 % sits at L${p02.toFixed(0)}, only ${(p02 / fogLum).toFixed(2)}x the fog colour (L${fogLum.toFixed(0)}) — the joints will crush to fog before the faces do`,
+    );
+  }
 });
 
 test('the modelled sconce changes silhouette across its views, and its flame follows the cup', () => {

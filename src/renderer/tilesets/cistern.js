@@ -33,7 +33,19 @@
 
 import { createRng } from '../../core/rng.js';
 import { C, RAMPS, ramp } from '../palette.js';
-import { SIZE, MASK, AREA, put, rampPickChunky, rampPickFlat, h01, vnoise, fbmChunky } from '../textures.js';
+import {
+  AREA,
+  bedToneT,
+  faceFloorT,
+  fbmChunky,
+  h01,
+  MASK,
+  put,
+  rampPickChunky,
+  rampPickFlat,
+  SIZE,
+  vnoise,
+} from '../textures.js';
 
 const BRICK = ramp(
   'cisBrickShadow',
@@ -147,7 +159,9 @@ function paintBrick(buf, bx, by, bw, seed, rng, rowTone, damp) {
   let baseT = 0.62 + rng.range(-0.17, 0.17);
   if (rng.chance(damp)) baseT -= 0.15;
   const bevel = rng.range(0.6, 1.15);
-  const lo = 2 / 7;
+  // The joint grid owns the bottom of the ramp and a brick face starts above it
+  // (`faceFloorT`); at 2/7 a damp brick's face could land on the bed's own step.
+  const lo = faceFloorT(BRICK);
   for (let y = 0; y < fh; y++) {
     for (let x = 0; x < fw; x++) {
       const gx = bx + x;
@@ -190,7 +204,10 @@ function paintBrick(buf, bx, by, bw, seed, rng, rowTone, damp) {
 function paintBricks(buf, edgeSeed, seed, rowTone, damp, edgeDamp) {
   for (let y = 0; y < SIZE; y++) {
     for (let x = 0; x < SIZE; x++) {
-      buf[(y << 6) | x] = rampPickChunky(BRICK, 0.03 + fbmChunky(x, y, edgeSeed ^ 0x3e11) * 0.14, x, y);
+      // Steps 1-2 of the ramp, undithered: at the bottom two steps a joint is only a handful of
+      // luminance units above the fog colour, so it crushed into the fog several tiles before the
+      // faces did and the corridor became light patches on black. See `bedToneT`.
+      buf[(y << 6) | x] = rampPickFlat(BRICK, bedToneT(BRICK, fbmChunky(x, y, edgeSeed ^ 0x3e11)));
     }
   }
   const layout = createRng(edgeSeed ^ 0x1a70);

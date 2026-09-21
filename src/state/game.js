@@ -36,6 +36,7 @@
  */
 
 import { createLogger } from '../core/log.js';
+import { TILE } from '../maze/constants.js';
 import { applyMid, sanitizeRunSave } from './runsave.js';
 import { resetLevelCombat, resetRunCombat, spawnEnemies } from './combat.js';
 import {
@@ -529,6 +530,19 @@ function isLevelData(data) {
   // player position, so a missing coordinate would spawn the player at NaN and poison every step
   // downstream — the one malformed field that cannot be allowed through.
   if (!isTileCoord(m.start, w, h) || !isTileCoord(m.exit, w, h)) return false;
+  // …and the start must be FLOOR, not merely in bounds. `placePlayerAtStart` drops the body onto
+  // that tile unconditionally, and `moveCircleIO`'s escape hatch deliberately lets a centre that is
+  // already inside a wall keep moving — so a start on a wall does not trap the player, it lets them
+  // walk *through* solid geometry. Measured before this check: a 5×5 all-wall maze with
+  // start {2,2} installed cleanly and the player strolled to the exit for 1 090 points; a 1×1 one
+  // walked them off the map entirely. This is the guard `applyMid` (`runsave.js`) has always applied
+  // to a *restored* pose; a freshly built level deserves it too.
+  //
+  // The **exit** is deliberately NOT held to the same test. An exit in rock is merely unfinishable,
+  // not corrupting — nothing dereferences it into a position — and `perf.test.mjs` legitimately
+  // parks the exit on a sealed corner so a 30-minute soak measures gameplay steps instead of level
+  // transitions. Rejecting that would ban a useful fixture while protecting nothing.
+  if (!isFloorTile(tiles, w, m.start)) return false;
   if (!Array.isArray(d.items) || !Array.isArray(d.torches)) return false;
   // Element-level validation, not just "is an array". `buildItemGrid` dereferences `items[i].x` and
   // `applyLevelReady` writes `items[i].taken`, so a null or a number in there throws *after* the
@@ -547,6 +561,21 @@ function isLevelData(data) {
     if (t === null || typeof t !== 'object') return false;
   }
   return true;
+}
+
+/**
+ * Does the tile under `p` (an already-validated in-bounds `{x, y}`) hold `TILE.FLOOR`?
+ *
+ * Coordinates are floored the same way `placePlayerAtStart` floors them, so this answers exactly
+ * the question "will the body be standing in rock?".
+ * @param {Uint8Array} tiles row-major, length w*h
+ * @param {number} w tile columns
+ * @param {unknown} p an `{x, y}` that has already passed `isTileCoord`
+ * @returns {boolean}
+ */
+function isFloorTile(tiles, w, p) {
+  const c = /** @type {{x:number, y:number}} */ (p);
+  return tiles[Math.floor(c.y) * w + Math.floor(c.x)] === TILE.FLOOR;
 }
 
 /**
@@ -783,6 +812,9 @@ function applySetSetting(state, key, value) {
   if (SETTING_KEYS.indexOf(/** @type {keyof Settings} */ (key)) < 0) return;
   const coerced = coerceSetting(key, value);
   if (coerced === undefined) return;
-  // @ts-expect-error — key is a validated Settings key and coerced matches its declared type.
-  state.settings[key] = coerced;
+  // `key` is a validated Settings key and `coerced` matches its declared type, but the pairing is
+  // only known at runtime. This used to carry a `@ts-expect-error`, which `typecheck.test.mjs`
+  // reported as *unused* (TS2578) — nothing was checking, so nothing was suppressed. A cast says
+  // the same thing honestly and keeps working if the surrounding types tighten.
+  /** @type {Record<string, unknown>} */ (state.settings)[key] = coerced;
 }

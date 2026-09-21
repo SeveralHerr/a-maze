@@ -115,6 +115,29 @@ const B64_INDEX = (() => {
 })();
 
 /**
+ * Is `s` made only of base64 characters, with `=` padding confined to the last two positions?
+ *
+ * The caller has already checked the length, so this is the alphabet half of "is this a bit string
+ * we wrote". `decodeBits` would reject the same input later, but by then the level has been
+ * installed and the failure is indistinguishable from a generator change (see `sanitizeMid`).
+ * @param {string} s
+ * @returns {boolean}
+ */
+function isBase64(s) {
+  const n = s.length;
+  for (let i = 0; i < n; i++) {
+    const c = s.charCodeAt(i);
+    if (c === 61) {
+      // '=' is padding: only in the final two slots, and only followed by more padding.
+      if (i < n - 2) return false;
+      continue;
+    }
+    if (c >= 128 || B64_INDEX[c] < 0) return false;
+  }
+  return true;
+}
+
+/**
  * Pack `count` truthiness bits (LSB first) and base64 them. Built as an array of chunks joined once,
  * so a 66 kB grid costs a handful of string allocations, not one per character.
  * @param {(i:number) => boolean} bit
@@ -399,9 +422,14 @@ function sanitizeMid(raw) {
     return null;
   }
   if (typeof m.taken !== 'string' || typeof m.explored !== 'string') return null;
-  // Lengths are checked here; the bits themselves are decoded only when applied.
+  // Length AND alphabet. Checking only the length let a string of the right size but the wrong
+  // characters through sanitisation; `applyMid` then got `null` from `decodeBits` and returned
+  // false, which silently discarded the whole mid-level — pose, explored grid, taken items, chalk —
+  // and restarted the floor under the message "saved level does not match the level built", which
+  // is the message for a *generator* change. A malformed save should say malformed, at load time.
   if (m.taken.length !== Math.ceil(((items + 7) >> 3) / 3) * 4) return null;
   if (m.explored.length !== Math.ceil(((w * h + 7) >> 3) / 3) * 4) return null;
+  if (!isBase64(m.taken) || !isBase64(m.explored)) return null;
   if (!Array.isArray(m.marks) || m.marks.length > MAX_MARKS) return null;
   /** @type {Array<[number, number, number, number]>} */
   const marks = [];

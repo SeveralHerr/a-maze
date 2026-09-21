@@ -26,7 +26,19 @@
 
 import { createRng } from '../../core/rng.js';
 import { C, ramp } from '../palette.js';
-import { SIZE, MASK, AREA, put, rampPickChunky, rampPickFlat, h01, vnoise, fbmChunky } from '../textures.js';
+import {
+  AREA,
+  bedToneT,
+  faceFloorT,
+  fbmChunky,
+  h01,
+  MASK,
+  put,
+  rampPickChunky,
+  rampPickFlat,
+  SIZE,
+  vnoise,
+} from '../textures.js';
 
 /** @typedef {import('../../core/rng.js').Rng} Rng */
 
@@ -48,7 +60,15 @@ const HEAT = ramp('forScorchDark', 'forScorch', 'forEmber');
 /** Same course table as the Old Keep: joints at rows 21–23, 37–39, 53–55, 5–7; row 32 is a face. */
 const COURSE_PHASE = 8;
 const COURSE_H = 16;
-const MORTAR = 3;
+/**
+ * Bed/head joint width in texels.
+ *
+ * TWO of a 16-texel course (12.5 %), matching the reference plate's masonry and the Old Keep's
+ * `BED`. At three, plus the two shadow rows this painter used to floor onto the bed's own tones,
+ * the contiguous dark band between two faces reached five texels of sixteen (31 %) and the wall
+ * read as light tiles floating on a black mesh rather than as coursed stone.
+ */
+const MORTAR = 2;
 
 // ─── Shared helpers ────────────────────────────────────────────────────────────────────────────
 
@@ -159,9 +179,13 @@ function basaltBlock(buf, mask, bx, by, bw, bh, seed, rng) {
       if (d > 0 && d < 1.2 && x > 1 && y > 1 && x < fw - 2 && y < fh - 2) t += 0.24;
       if (y === 0 || x === 0) t += 0.3 * bevel;
       else if (y === 1 || x === 1) t += 0.14 * bevel;
-      if (y >= fh - 2 || x >= fw - 2) t -= 0.16;
-      if (y === fh - 1 || x === fw - 1) t -= 0.12;
-      put(buf, gx, gy, rampPickFlat(BAS, t));
+      // ONE shadow row, and a floor above the joint grid (`faceFloorT`). Two rows at -0.17 then
+      // -0.29, with nothing stopping a dark block's face reaching the bed's own tones, made the
+      // contiguous dark band between two courses five texels of sixteen: the wall read as light
+      // tiles floating on a black mesh rather than as coursed stone. See `textures.js`.
+      if (y === fh - 1 || x === fw - 1) t -= 0.11;
+      const lo = faceFloorT(BAS);
+      put(buf, gx, gy, rampPickFlat(BAS, t < lo ? lo : t));
       mask[((gy & MASK) << 6) | (gx & MASK)] = 0;
     }
   }
@@ -260,7 +284,10 @@ function basaltWall(buf, mask, layout, edgeSeed, seed, rng, cracks = 0.2, lavaCr
   for (let y = 0; y < SIZE; y++) {
     for (let x = 0; x < SIZE; x++) {
       const n = fbmChunky(x, y, edgeSeed ^ 0x51a7);
-      buf[(y << 6) | x] = rampPickChunky(BAS, 0.01 + n * 0.16, x, y);
+      // Steps 1-2 of the ramp, undithered: at the bottom two steps a joint is only a handful of
+      // luminance units above the fog colour, so it crushed into the fog several tiles before the
+      // faces did and the corridor became light patches on black. See `bedToneT`.
+      buf[(y << 6) | x] = rampPickFlat(BAS, bedToneT(BAS, n));
       mask[(y << 6) | x] = 1;
     }
   }

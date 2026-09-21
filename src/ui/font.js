@@ -315,7 +315,13 @@ const DISPLAY_ROWS = [
   '..#####/....##./....##./....##./....##./....##./....##./##..##./##..##./.####..', // J
   '###..###/.##..##./.##.##../.####.../.###..../.####.../.##.##../.##..##./.##...##/###..###', // K
   '###..../.##..../.##..../.##..../.##..../.##..../.##..../.##..../.##..##/#######', // L
-  '##.....##/###...###/####.####/##.###.##/##..#..##/##.....##/##.....##/##.....##/##.....##/###...###', // M
+  // M is a COLUMN wider than the rest of the alphabet (like W), because a 9-wide M has an odd
+  // centre: its vertex can only ever be one pixel and it tapers to that point halfway down the
+  // letter. Beside the hard diagonals of A and Z that read as a soft, rounded apex — the one
+  // letter in the face that is not an angular Roman cap — and `buildAtlas`'s rim-light pass then
+  // filled the shoulders and rounded it further. At ten columns the vertex is two pixels wide and
+  // carries down six of the ten rows, which is the Roman proportion and holds its edge at 1×.
+  '##......##/###....###/####..####/##.####.##/##..##..##/##..##..##/##......##/##......##/##......##/###....###', // M
   '##....##/###...##/####..##/##.##.##/##.##.##/##..####/##..####/##...###/##....##/##....##', // N
   '..####../.##..##./##....##/##....##/##....##/##....##/##....##/##....##/.##..##./..####..', // O
   '######../.##..##./.##...##/.##...##/.##..##./.#####../.##...../.##...../.##...../####....', // P

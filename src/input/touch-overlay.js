@@ -16,15 +16,25 @@
  * per-frame work (`update()` early-returns unless the phase changed, and the stick is only
  * repainted when `input.js` reports a new thumb position).
  *
- * @see ARCHITECTURE.md §4.3
+ * @see ARCHITECTURE.md section 4.3 (`@see` parses its argument as a reference, so no § here)
  */
 
 /** @typedef {import('../core/types.js').InputAction} InputAction */
 
 /**
+ * @typedef {{phase?: string, mode?: string, settings?: {mapMode?: string, autoExplore?: boolean},
+ *   run?: {mapFound?: boolean, chalk?: number}, perks?: {chalk?: number},
+ *   attack?: {st?: number}}} TouchOverlayState
+ *   Everything `update()` actually reads, and nothing it does not — the shape a caller has to
+ *   satisfy, stated as a type instead of as prose underneath one. It is deliberately a slice of
+ *   `GameState` with every field optional: the overlay is handed the whole state and has to
+ *   degrade to a sensible deck for any subset of it.
+ */
+
+/**
  * The handle returned by {@link createTouchOverlay}.
  * @typedef {Object} TouchOverlay
- * @property {(state: {phase?: string, settings?: {mapMode?: string}, run?: {mapFound?: boolean, chalk?: number}, perks?: {chalk?: number}}|null|undefined) => void} update
+ * @property {(state: TouchOverlayState|null|undefined) => void} update
  *   Bind visibility to the game phase. Controls show only while `phase === 'playing'` (a pause or
  *   title menu draws its own buttons). The map mode only sets the bar's `data-map` styling hook;
  *   it never moves a button. While `run.mapFound === false` the bar carries `data-map-locked="1"`
@@ -43,8 +53,13 @@
 const GOLD = '#d9a441';
 /** Dark ink behind the controls; translucent so the dungeon stays visible underneath. */
 const INK = 'rgba(9,12,20,0.62)';
-/** Radius of the stick ring in CSS px. Must match `STICK_RADIUS_PX` in `input.js`. */
-const RING_RADIUS = 60;
+/**
+ * Radius of the stick ring in CSS px. **Exported, and imported by `input.js` as
+ * `STICK_RADIUS_PX`** — the drawn ring and the deflection the sim gets are the same number by
+ * construction rather than by two comments agreeing. As two literals, drift would have been
+ * silent: the stick would simply feel wrong at the rim, with no error anywhere.
+ */
+export const RING_RADIUS = 60;
 /** Radius of the thumb knob in CSS px. */
 const KNOB_RADIUS = 26;
 /**
@@ -197,7 +212,12 @@ export function createTouchOverlay(root, opts) {
       '-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;' +
       'touch-action:none;'
   );
-  layer.setAttribute('aria-hidden', 'true');
+  // The layer is deliberately NOT `aria-hidden`. It used to be, which removed the whole deck from
+  // the accessibility tree and made the `role`/`aria-label` set in `makeButton` and the
+  // `aria-pressed` toggled on AUTO dead attributes plus a wasted DOM write per toggle — the file
+  // was internally inconsistent about whether these were decorative or real controls. They are the
+  // ONLY controls a phone player has, so the buttons are exposed as buttons and only the
+  // decorative nodes are hidden, individually, below.
 
   // ── Virtual stick ─────────────────────────────────────────────────────────────────────────
   // Both parts are positioned at the viewport origin and moved with `translate3d`, with their own
@@ -429,6 +449,11 @@ export function createTouchOverlay(root, opts) {
 
   deck.appendChild(bar);
   deck.appendChild(primaryRow);
+
+  // Decoration: a ring, its knob and the mark showing where the stick rests. They carry nothing a
+  // screen reader can act on and nothing it could drag, so these are the parts that leave the
+  // accessibility tree — not the buttons (see the note on `layer`).
+  for (const decoration of [ring, knob, home]) decoration.setAttribute('aria-hidden', 'true');
 
   layer.appendChild(ring);
   layer.appendChild(knob);

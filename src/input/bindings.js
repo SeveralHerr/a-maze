@@ -28,7 +28,7 @@
  * Layout (ARCHITECTURE.md §1 "Controls"): arrows turn, `WASD` moves, `A`/`D` strafe, `Q`/`E` also
  * turn, `C` chalks the wall ahead (Chalk unlock). There is no sprint (ARCHITECTURE.md §1).
  *
- * @see ARCHITECTURE.md §4.3
+ * @see ARCHITECTURE.md section 4.3 (`@see` parses its argument as a reference, so no § here)
  */
 
 /** @typedef {import('../core/types.js').InputAction} InputAction */
@@ -80,7 +80,15 @@ export const NAV_MASK = ACTION_BIT.up | ACTION_BIT.down | ACTION_BIT.left | ACTI
 /**
  * Slot indices for held (non edge-triggered) controls. Values are array indices, so they are
  * dense and start at 0.
- * @type {{FORWARD:0, BACK:1, STRAFE_L:2, STRAFE_R:3, TURN_L:4, TURN_R:5}}
+ *
+ * The annotation pins each slot to its LITERAL index (not `number`), which is what lets a consumer
+ * index `hold[]` by `HOLD.X` without widening. That makes it a second copy of the table below, and
+ * the copy went stale: `SWING` was added for New Descent and the annotation was not, so under
+ * `// @ts-check` every `HOLD.SWING` in this module was an error — `bindings.js` line 345,
+ * `input.js`'s `applyPadHold` and `poll()` — and nobody saw it, because nothing ran a type checker
+ * over `src/input` until `typecheck.test.mjs`. Anything added below has to be added here too, and
+ * that gate is now what says so.
+ * @type {{FORWARD:0, BACK:1, STRAFE_L:2, STRAFE_R:3, TURN_L:4, TURN_R:5, SWING:6}}
  */
 export const HOLD = Object.freeze({
   FORWARD: 0,
@@ -362,7 +370,10 @@ Object.freeze(GAMEPAD_BUTTON_HOLD);
  * @param {number} x        raw axis, nominally -1..1
  * @param {number} y        raw axis, nominally -1..1
  * @param {number} deadzone 0..<1; values outside that range are clamped
- * @param {{0:number, 1:number}} out  two-element sink; receives the rescaled vector
+ * @param {{[i:number]:number}} out  two-element sink; receives the rescaled vector. Typed as
+ *   an index signature, not `{0:number, 1:number}`: every real caller passes the `Float64Array`
+ *   scratch that makes this allocation-free, and a typed array satisfies the former and not
+ *   the latter.
  * @returns {number} the rescaled magnitude, 0..1 (0 when inside the deadzone)
  */
 export function radialDeadzone(x, y, deadzone, out) {

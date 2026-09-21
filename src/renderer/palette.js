@@ -68,9 +68,15 @@ export const TILESET_PALETTE_MAX = 28;
  * Authored palette: `[name, 0xRRGGBB]`, in ramp order. The array order *is* the index order, so
  * inserting a colour in the middle renumbers everything — append to a ramp's end instead, or
  * accept that saved screenshots change (nothing is persisted by index, so that is safe).
- * @type {ReadonlyArray<readonly [string, number]>}
+ * A third element marks a self-lit texel: `[name, 0xRRGGBB, glow?]`, read by `PALETTE_GLOW`.
+ *
+ * ONE annotation, not two. This block used to say `[string, number]` while an inline cast on the
+ * same declaration said `[string, number, boolean?]`; the block wins, so every `glow` entry below
+ * was a type error nobody could see, and the array the glow pass reads was typed as if the flag
+ * did not exist. `typecheck.test.mjs` is what makes that visible.
+ * @type {ReadonlyArray<readonly [string, number, boolean?]>}
  */
-const SHARED_ENTRIES = /** @type {ReadonlyArray<readonly [string, number, boolean?]>} */ ([
+const SHARED_ENTRIES = [
   // 0 — transparency key. Its RGB is irrelevant (alpha 0) but kept as the fog colour so a
   // careless opaque blit of index 0 degrades to "distant darkness" rather than to a magenta hole.
   ['empty', 0x0a0e18],
@@ -217,7 +223,7 @@ const SHARED_ENTRIES = /** @type {ReadonlyArray<readonly [string, number, boolea
   ['gauntDark', 0x2a2f3a],
   ['gauntMid', 0x454c5a],
   ['gauntLight', 0x6b7486],
-]);
+];
 
 /**
  * The deeper floors' tilesets (`src/renderer/tilesets/`), appended in floor order after the shared
@@ -229,8 +235,17 @@ for (const block of TILESET_BLOCKS) {
   if (block.length > TILESET_PALETTE_MAX) throw new Error(`palette: a tileset block has ${block.length} > ${TILESET_PALETTE_MAX} entries`);
 }
 
-/** Shared entries, then every tileset block. @type {ReadonlyArray<readonly [string, number, boolean?]>} */
-const ENTRIES = SHARED_ENTRIES.concat(...TILESET_BLOCKS);
+/**
+ * Shared entries, then every tileset block.
+ *
+ * Built by spreading rather than with `concat`: `Array.prototype.concat`'s signature is written in
+ * terms of the receiver's element type, so concatenating the tileset blocks onto `SHARED_ENTRIES`
+ * narrows every entry to `[string, number]` and silently drops the optional `glow` flag from the
+ * type of the result, while the runtime keeps it. `PALETTE_GLOW` is built off this list, so the
+ * annotation was claiming a shape the glow pass contradicts.
+ * @type {ReadonlyArray<readonly [string, number, boolean?]>}
+ */
+const ENTRIES = [...SHARED_ENTRIES, ...TILESET_BLOCKS.flat()];
 if (ENTRIES.length > 256) throw new Error(`palette: ${ENTRIES.length} entries exceed the 256 the colormap indexes`);
 
 /** Number of palette slots, including the transparency key at index 0. */
@@ -301,7 +316,10 @@ export function ramp(...names) {
  * hue jump.
  * `map` is the parchment of the hidden map scroll; `seal` is its dark red ribbon and wax accent.
  * `chalk` is the player's wall lettering (§4.9).
- * @type {Readonly<Record<'stone'|'moss'|'cobble'|'wood'|'iron'|'fire'|'arcane'|'gem'|'oil'|'gold'|'map'|'seal'|'chalk', Uint8Array>>}
+ * `chitin`, `shroud`, `steel` and `gauntlet` are New Descent's; they were in the object below but
+ * not in this annotation, which is exactly the drift a type gate exists to catch (see
+ * `typecheck.test.mjs`, added with it).
+ * @type {Readonly<Record<'stone'|'moss'|'cobble'|'wood'|'iron'|'fire'|'arcane'|'gem'|'oil'|'gold'|'map'|'seal'|'chalk'|'chitin'|'shroud'|'steel'|'gauntlet', Uint8Array>>}
  */
 export const RAMPS = Object.freeze({
   stone: ramp(

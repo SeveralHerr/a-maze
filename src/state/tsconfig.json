@@ -1,0 +1,36 @@
+// The type-check contract for src/state. Every file in this module opens with `// @ts-check`; this
+// is what makes that marker mean something (`src/state/typecheck.test.mjs` runs it as part of
+// `npm test`, and `npx tsc -p src/state` runs it by hand).
+//
+// `files` is the list this MODULE owns, not a glob: a diagnostic reported in a file outside it —
+// `src/core/types.js`, `src/maze/constants.js` — is not this builder's to fix, and a gate that goes
+// red for someone else's edit is a gate that gets ignored. `typecheck.test.mjs` filters on exactly
+// this list. Mirrors `src/ui/tsconfig.json`, deliberately: one shape of gate per module.
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    // Not `strict`: the codebase is JSDoc-annotated JavaScript, not TypeScript, and strict null
+    // checks over it would report thousands of "possibly null" on values the runtime guards. What
+    // is being enforced here is that the ANNOTATIONS agree with the code — wrong argument counts,
+    // wrong literal types, missing properties.
+    "strict": false,
+    "skipLibCheck": true,
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022", "DOM"],
+    "types": []
+  },
+  "files": [
+    "balance.js",
+    "store.js",
+    "sim.js",
+    "combat.js",
+    "game.js",
+    "save.js",
+    "runsave.js",
+    "autopilot.js"
+  ]
+}

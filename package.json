@@ -9,9 +9,11 @@
     "test": "node tools/test.mjs",
     "validate": "node tools/validate-mazes.mjs",
     "stress": "node tools/stress.mjs",
-    "verify": "node tools/verify.mjs"
+    "verify": "node tools/verify.mjs",
+    "typecheck": "tsc -p src/state && tsc -p src/input && tsc -p src/renderer && tsc -p src/ui"
   },
   "devDependencies": {
-    "puppeteer-core": "^25.11.0"
+    "puppeteer-core": "^25.11.0",
+    "typescript": "^5.7.3"
   }
 }

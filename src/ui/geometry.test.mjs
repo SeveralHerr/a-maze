@@ -179,6 +179,72 @@ test('HUD: the depth plaque fits at the 128×128 cap and on depth 1, at every vi
   }
 });
 
+test('the full map at the 128×128 cap: header and legend keep their clear space, at every viewport', () => {
+  // The critic's find, and the reason `auditLayout` grew a minimum-clear-space rule: at the shipped
+  // cap the phone header ran "DEPTH 15  ·  128×128" straight into "MAPPED 91%" with a separator dot
+  // between them that had ZERO pixels on either side — the same middle dot set two different ways on
+  // one line. Eighteen green geometry tests never saw it, because every one of them drew a 16×16
+  // level whose header is short enough to leave a gap.
+  for (const vp of VIEWPORTS) {
+    for (const seen of [false, true]) {
+      // BOTH modes. In New Descent the LIFE panel is a second plaque under the fuel gauge, and it
+      // is drawn AFTER the map: until the map was told about it, the full map's header was laid
+      // out on the LIFE panel's row and then painted over, so at 390×844 the header read
+      // "ı×10  MAPPED 3%". Every one of these tests used to run in Classic, where that panel
+      // does not exist — the screen with the defect on it was not in the matrix.
+      for (const mode of ['classic', 'combat']) {
+        const hud = hudAt(vp, 'full');
+        const state = playingState();
+        if (mode === 'combat') {
+          state.mode = 'combat';
+          state.run.hp = 62;
+          state.run.hpMax = 100;
+          state.attack = { st: 0, t: 0, hits: 0 };
+          state.enemies = [];
+          state.derived.threat = 0.4;
+        }
+        state.levelData.maze.cols = 128;
+        state.levelData.maze.rows = 128;
+        // The exit's tile revealed (or not): the legend's right-hand run swaps between the distance
+        // readout and the close hint, and on a phone that run is what gets its own second line.
+        if (seen) state.explored[state.levelData.maze.exit.y * state.levelData.maze.width + state.levelData.maze.exit.x] = 1;
+        hud.render(state, null, 0);
+        state.time += 1;
+        const boxes = collectLayout(() => hud.render(state, null, 0));
+        const m = hud.surface.metrics;
+        const what = `${vp.name} ${mode} full map at the cap, exit ${seen ? 'seen' : 'unseen'}`;
+        assert.ok(
+          // The wide layout stacks the header into its own lines; the narrow one sets
+          // "DEPTH 15  ·  128×128" as a single run, so this matches on content, not on identity.
+          boxes.some((b) => b.kind === 'text' && b.label.includes('128×128')),
+          `${what}: the labyrinth size is in the header`,
+        );
+        assert.deepEqual(auditLayout(boxes, m), [], what);
+
+        // And the legend is ONE block: on the narrow layout its second row shares the first row's
+        // left margin instead of being flung at the opposite edge.
+        const legend = boxes.filter((b) => b.kind === 'text' && /^(\d+\/\d+|OIL|EXIT|YOU|.*\d+m|.*CLOSE.*|.*MAP.*)$/.test(b.label) && b.y > m.h / 2);
+        if (legend.length > 1) {
+          const rows = new Map();
+          for (const b of legend) rows.set(b.y, Math.min(rows.get(b.y) ?? Infinity, b.x));
+          if (rows.size > 1) {
+            const lefts = [...rows.values()];
+            const spread = Math.max(...lefts) - Math.min(...lefts);
+            // One swatch icon's worth of slack: the first row's first WORD starts after its gem icon,
+            // the second row's may start at the margin itself. What this rules out is the defect —
+            // a second row right-aligned to the opposite margin, 113 px away at 390×844@2.
+            assert.ok(
+              spread <= 12 * m.u,
+              `${what}: the legend's ${rows.size} rows share a left margin (spread ${spread}px, lefts ${lefts.join(', ')})`,
+            );
+          }
+        }
+        hud.dispose();
+      }
+    }
+  }
+});
+
 test('HUD: on a portrait phone the top panels end above the world band', () => {
   for (const vp of VIEWPORTS.filter(isPortrait)) {
     const hud = hudAt(vp, 'corner');

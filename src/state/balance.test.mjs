@@ -6,6 +6,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import {
   ATTRACT,
@@ -342,4 +343,81 @@ test('sanitizeBest: only non-negative integers survive', () => {
   assert.deepEqual(sanitizeBest({ score: '900', level: null }), { score: 0, level: 0 });
   assert.deepEqual(sanitizeBest({ score: NaN, level: Infinity }), { score: 0, level: 0 });
   assert.deepEqual(sanitizeBest([1, 2]), { score: 0, level: 0 });
+});
+
+// ─── The contract has to agree with the code (state gauntlet round 2) ────────────────────────
+
+test('the documented drain ramp matches the shipped one, block for block', () => {
+  // `DRAIN_PER_LEVEL`'s own doc block said "1.25x on level 10 and DRAIN_MAX (1.35x) from level 13"
+  // while `DRAIN_MAX` forty lines below said 1.45 finishing at level 16, and the shipped ramp agreed
+  // with the second. In a file whose entire value is its commentary, two adjacent doc blocks
+  // contradicting each other is a real defect — so the numbers the comments quote are asserted.
+  assert.equal(FUEL.DRAIN_MAX, 1.45, 'the ceiling both doc blocks now quote');
+  assert.ok(Math.abs(drainRate(10) - 1.25) < 0.005, `drainRate(10) = ${drainRate(10)}, documented 1.25x`);
+  assert.ok(Math.abs(drainRate(15) - 1.42) < 0.005, `drainRate(15) = ${drainRate(15)}, documented 1.42x`);
+  assert.equal(drainRate(16), FUEL.DRAIN_MAX, 'the ramp finishes at level 16, as DRAIN_MAX says');
+  assert.ok(drainRate(15) < FUEL.DRAIN_MAX, 'and has not finished at the size cap');
+});
+
+test('ARCHITECTURE.md quotes the GAP_SAFETY and LOW_FRACTION values this module actually exports', () => {
+  // CLAUDE.md makes ARCHITECTURE.md binding, and it drifted: it documented GAP_SAFETY 0.7 -> 0.8 in
+  // two places long after 0.62/0.62 shipped. Documentation drift is invisible to every other test in
+  // this repo, so this one greps the contract and fails loudly when a tuning number moves without it.
+  const doc = readFileSync(new URL('../../ARCHITECTURE.md', import.meta.url), 'utf8');
+  /**
+   * Every number ARCHITECTURE.md attributes to `FUEL.<name>`, in the form `FUEL.NAME` followed
+   * *immediately* by a number — "`FUEL.GAP_SAFETY` 0.62" or "`FUEL.LOW_FRACTION` (0.35)".
+   *
+   * The run of characters allowed between the two excludes a comma and a newline on purpose. Prose
+   * like "(`FUEL.DRAIN_MAX`, 1.42x at the cap, 1.45x from level 16)" quotes the ramp, not the
+   * constant, and a looser pattern reported it as drift — a green gate nobody can trust is worse
+   * than no gate, and so is a red one that cries wolf.
+   * A value the contract writes as a **percentage** ("3.5 %/level" for 0.035) is converted back,
+   * so the gate reads the contract the way a person does instead of demanding one spelling.
+   * @param {string} name
+   * @returns {number[]} values in the constant's own units
+   */
+  function quoted(name) {
+    // `(?![A-Z_])` is a word boundary for SCREAMING_CASE: without it `FUEL.DRAIN` matches inside
+    // `FUEL.DRAIN_MAX` and reports the ceiling as drift in the base rate. Deriving the names from
+    // the export instead of hand-listing them is what exposed that — the hand-written list happened
+    // not to contain any name that was a prefix of another.
+    const re = new RegExp('FUEL\\.' + name + '(?![A-Z_])`?\\**[^0-9\\n,;]{0,10}(\\d+(?:\\.\\d+)?)\\s*(%?)', 'g');
+    /** @type {number[]} */
+    const found = [];
+    for (const m of doc.matchAll(re)) found.push(m[2] === '%' ? Number(m[1]) / 100 : Number(m[1]));
+    return found;
+  }
+  // The names are DERIVED from the export, not transcribed. A hand-written list
+  // (`['GAP_SAFETY', 'LOW_FRACTION', …]`) would be a copy of the thing being guarded: add a new
+  // tuning constant, document it, let it drift, and the gate stays green because the constant was
+  // never on the list. Every numeric key of `FUEL` that the contract actually quotes is checked,
+  // so the gate grows by itself.
+  const numeric = Object.keys(FUEL).filter((k) => typeof (/** @type {any} */ (FUEL)[k]) === 'number');
+  assert.ok(numeric.length >= 10, `FUEL's numeric keys were read (${numeric.length})`);
+
+  /** @type {string[]} */
+  const documented = [];
+  for (const name of numeric) {
+    const values = quoted(name);
+    if (values.length === 0) continue; // the contract need not quote every constant
+    documented.push(name);
+    const expected = /** @type {Record<string, number>} */ (FUEL)[name];
+    for (const v of values) {
+      assert.equal(v, expected, `ARCHITECTURE.md quotes FUEL.${name} as ${v}; the module exports ${expected}`);
+    }
+  }
+
+  // A FLOOR, not a pin: if the extraction ever silently matches nothing — the file moves, the
+  // contract is reformatted, the regex rots — every assertion above becomes vacuous and the gate
+  // would pass while checking exactly zero things. This is the line that notices its own blindness.
+  assert.ok(
+    documented.length >= 4,
+    `ARCHITECTURE.md should quote several FUEL constants; the parse found ${documented.length} ` +
+      `(${documented.join(', ')}) — if the contract moved or was reformatted, fix this gate`,
+  );
+  // And the ones the drift was actually found in must still be among them.
+  for (const name of ['GAP_SAFETY', 'GAP_SAFETY_END', 'LOW_FRACTION']) {
+    assert.ok(documented.includes(name), `ARCHITECTURE.md must keep documenting FUEL.${name}`);
+  }
 });

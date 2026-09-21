@@ -294,6 +294,21 @@ const BARE_MARGIN_DEV = 2;
 const HEAD_SEPARATOR = '·';
 
 /**
+ * Clear space demanded on EACH side of `HEAD_SEPARATOR`, in text-scale steps.
+ *
+ * A separator with no white around it is not a separator — it is a smudge between two words. The
+ * header's own inline `DEPTH n · cols×rows` sets its dots with double spaces (two 1-pixel gaps plus
+ * a space, ≈ 3 steps), so three is what makes the two dots on that line look like the same mark.
+ */
+const SEPARATOR_CLEAR = 3;
+
+/**
+ * How much wider than the minimum the gap may grow before the dot is dropped, in text-scale steps.
+ * Past it the two runs are plainly two runs and a dot between them is noise.
+ */
+const SEPARATOR_WINDOW = 8;
+
+/**
  * Borders `drawPanel` paints: the outer edge and the bevelled frame body. Mirrored from `hud.js`
  * (which is *above* this module in the import graph — `font/format/core → pixels → map → hud`), so
  * a map window's contents can be inset clear of its own frame the way every HUD readout is.
@@ -558,13 +573,24 @@ export function cornerWindow(px, py, span, mw, mh, out, pad) {
  * @typedef {Object} MapView
  * @property {(state:GameState, clock:number) => void} update  maintain the raster; call once per
  *   frame while the map is visible, before drawing
- * @property {(ctx:CanvasRenderingContext2D, m:any, state:GameState, clock:number, reduced:boolean) => number}
- *   drawCorner  draw the corner window; returns its height in UI pixels (0 if it drew nothing)
- * @property {(ctx:CanvasRenderingContext2D, m:any, state:GameState, clock:number, reduced:boolean, gaugeRight?:number, gaugeBottom?:number) => void}
+ * @property {(ctx:CanvasRenderingContext2D, m:any, state:GameState, clock:number, reduced:boolean, corner?:'br'|'tr', topGap?:number) => number}
+ *   drawCorner  draw the corner window; returns its height in UI pixels (0 if it drew nothing).
+ *   `corner` is `'br'` (default, Classic Descent) or `'tr'`; `topGap` is the clearance a `'tr'`
+ *   window leaves under the score plaque (ARCHITECTURE.md §4.11) — both match the implementation's
+ *   own `@param` block, which this typedef was two arguments behind
+ * @property {(ctx:CanvasRenderingContext2D, m:any, state:GameState, clock:number, reduced:boolean, gaugeRight?:number, gaugeBottom?:number, deckHeight?:number) => void}
  *   drawFull  draw the full-screen labyrinth map, laying its text out clear of the fuel gauge box
- *   the HUD keeps on screen over it (right and bottom edges, UI pixels)
+ *   the HUD keeps on screen over it (right and bottom edges, UI pixels) and clear of the bottom
+ *   `deckHeight` UI pixels the on-screen thumb deck owns (§4.12)
  * @property {() => Float64Array} cornerRect  the corner window's `[x,y,w,h]` in UI pixels from the
  *   last frame, `w === 0` when it drew nothing. Live and reused — never retain it (§4.12)
+ * @property {() => Float64Array} legendRect  the full map's legend strip (or rail), same form and
+ *   the same rules. It sits on the bottom edge, which on a phone is the thumb deck's, so it has to
+ *   be a rectangle the collision gate can subtract rather than a thing to squint at (§4.12)
+ * @property {() => void} clearRects  declare that this frame has drawn neither, so `cornerRect()`
+ *   and `legendRect()` report `w === 0` on every frame that does not reach the draw. The HUD calls
+ *   it at the top of `render()` beside its own button rects: the promise those rects make is per
+ *   FRAME, and a draw function can only keep it on the frames it runs (§4.12)
  * @property {() => number} exploredCount  explored tiles, maintained incrementally
  * @property {() => MapStats} stats  live, reused object — never retain a copy
  * @property {() => void} invalidate  make the next `update` one exact full rescan (O(tiles), once)
@@ -643,12 +669,26 @@ export function createMapView(options) {
   /** Scratch for {@link cornerWindow}. */
   const win = new Int32Array(2);
   /**
-   * The corner window's box from the last frame that drew one, `[x, y, w, h]` in UI pixels;
-   * `w === 0` means it was not drawn. Reported through `cornerRect()` so a tool can check
-   * arithmetically that no touch button lands on top of it (§4.12) — a 40 px collision on a phone
-   * is invisible in a screenshot nobody looks at twice, and it shipped once already.
+   * The corner window's box for THIS frame, `[x, y, w, h]` in UI pixels; `w === 0` means it was
+   * not drawn. Reported through `cornerRect()` so a tool can check arithmetically that no touch
+   * button lands on top of it (§4.12) — a 40 px collision on a phone is invisible in a screenshot
+   * nobody looks at twice, and it shipped once already.
+   *
+   * Owned by the FRAME, not by `drawCorner`: the caller zeroes it through {@link clearRects}
+   * at the top of every frame. Zeroing it only inside `drawCorner` was the defect — on a frame
+   * that never reached the call (the map off, the map locked, the phase not playing) the rect
+   * stayed at its last drawn value and the gate written to catch a shipped 40 px collision was
+   * measuring a ghost.
    */
   const lastCorner = new Float64Array(4);
+
+  /**
+   * The full map's legend strip for THIS frame, `[x, y, w, h]` in UI pixels; `w === 0` means it
+   * was not drawn. Same frame ownership and the same reason as {@link lastCorner}: the strip sits
+   * on the bottom edge of the screen, which on a phone is where the thumb deck's ATTACK button and
+   * the virtual stick are, and a readout under a button renders as a perfectly plausible picture.
+   */
+  const lastLegend = new Float64Array(4);
 
   /** Frame counter for the sampled cost timings; see `update`. */
   let timingTick = 0;
@@ -1014,6 +1054,8 @@ export function createMapView(options) {
    * @returns {number} the box height in UI pixels, 0 when nothing was drawn
    */
   function drawCorner(ctx, m, state, clock, reduced, corner, topGap) {
+    // Belt and braces: the frame already cleared it (see `clearRects`), and this keeps an
+    // early return below from leaving a previous frame's box behind for a caller that forgot.
     lastCorner[2] = 0;
     if (tileCanvas === null || levelRef === null || levelRef !== state.levelData) return 0;
     const t0 = timing ? now() : 0;
@@ -1175,9 +1217,15 @@ export function createMapView(options) {
    * @param {number} [gaugeRight] right edge of the fuel gauge the HUD keeps on screen over the map,
    *   in UI pixels (0 when there is none)
    * @param {number} [gaugeBottom] bottom edge of that gauge, in UI pixels
+   * @param {number} [deckHeight] UI pixels of the bottom edge the on-screen thumb deck owns
+   *   (§4.12), 0 or omitted when there is no deck. The legend strip is the one readout this view
+   *   puts on the bottom edge, and on a phone that edge carries ATTACK, MAP, PAUSE and the virtual
+   *   stick: without the reservation `hud.rects().mapLegend` intersected ATTACK by 8×32 CSS pixels
+   *   and the strip's first row sat inside the stick's drag zone. The map gives up the height, not
+   *   the legend — at the 128×128 cap the phone map is width-bound and the room was empty anyway.
    * @returns {void}
    */
-  function drawFull(ctx, m, state, clock, reduced, gaugeRight, gaugeBottom) {
+  function drawFull(ctx, m, state, clock, reduced, gaugeRight, gaugeBottom, deckHeight) {
     const level = /** @type {any} */ (state.levelData);
     if (tileCanvas === null || level === null || level !== levelRef) return;
     const t0 = timing ? now() : 0;
@@ -1227,7 +1275,11 @@ export function createMapView(options) {
     const legendSize = legendFit.size;
     const legendH = heightAt('hud', legendSize);
     // One line, or two on a phone: the swatches, then the exit distance (or the close hint) under them.
-    const legendY = m.h - margin - legendFit.lines * legendH - (legendFit.lines - 1) * 2 * u;
+    // The deck's reservation is capped at a third of the surface: a short landscape phone would
+    // otherwise hand the whole screen to a bar that only covers its right end, and a map squeezed
+    // to nothing helps nobody. Past the cap the strips lose to the rails on their own arithmetic.
+    const deck = clamp(typeof deckHeight === 'number' && deckHeight > 0 ? deckHeight : 0, 0, Math.floor(m.h / 3));
+    const legendY = m.h - margin - deck - legendFit.lines * legendH - (legendFit.lines - 1) * 2 * u;
     const boxTop = headY + headH + 3 * u;
     const boxH = legendY - 3 * u - boxTop - frame * 2;
     // The side margin is paid in **device** pixels, not in UI pixels. A 3-UI-pixel margin costs
@@ -1328,10 +1380,20 @@ export function createMapView(options) {
       drawAt(ctx, mapped, m.w - margin, headY, 'hud', headSize, 'hudDim', 'right');
       // A separator when the two runs are close enough to read as one ("128×128 MAPPED 91%"), in the
       // same dot the depth plaque and this header's own `DEPTH n · size` use.
+      //
+      // A dot is only a separator if there is white on BOTH sides of it. The test used to be on the
+      // GAP alone and never subtracted the dot's own width, so at the shipped 128×128 cap a 5-pixel
+      // gap passed and a 5-pixel-wide `·` ate all of it: the phone header read
+      // `DEPTH 15  ·  128×128·MAPPED 91%` — the same middle dot set two different ways on one line,
+      // one with double spaces and one with none. So the width is measured and `SEPARATOR_CLEAR`
+      // demanded on each side; below that the two runs keep their plain gap, which reads correctly
+      // as two runs, and above the upper bound they are already far enough apart to need nothing.
       const headEnd = hx + measureAt(head, 'hud', headSize);
       const mappedStart = m.w - margin - measureAt(mapped, 'hud', headSize);
       const gap = mappedStart - headEnd;
-      if (gap > 4 * headSize && gap < 14 * headSize) {
+      const sepW = measureAt(HEAD_SEPARATOR, 'hud', headSize);
+      const needed = sepW + 2 * SEPARATOR_CLEAR * headSize;
+      if (gap >= needed && gap < needed + SEPARATOR_WINDOW * headSize) {
         drawAt(ctx, HEAD_SEPARATOR, Math.round((headEnd + mappedStart) / 2), headY, 'hud', headSize, 'hudDim', 'center');
       }
     }
@@ -1605,6 +1667,18 @@ export function createMapView(options) {
   }
 
   /**
+   * Width of the strip's right-hand run, its portal swatch included when it carries one.
+   * @param {GameState} state
+   * @param {number} size
+   * @param {number} u
+   * @returns {number} UI pixels
+   */
+  function legendRightWidth(state, size, u) {
+    const text = measureAt(legendRightText(state), 'hud', size);
+    return exitSeen(state) ? ICON_SIZE.portal * Math.max(1, size) + 2 * u + text : text;
+  }
+
+  /**
    * The legend strip under the full map: what the colours and markers mean, plus the number a
    * player in a 16 000-cell labyrinth actually wants — how far away the exit is.
    *
@@ -1674,7 +1748,30 @@ export function createMapView(options) {
       drawAt(ctx, YOU_LABEL, cx, y, 'hud', size, 'hudBright');
     }
 
-    if (showRight) {
+    // Recorded at DRAW time, in the same `[x,y,w,h]` UI-pixel form as the corner window, and
+    // published through `legendRect()` → `hud.rects().mapLegend`. Re-deriving it would be a second
+    // implementation of this layout, which agrees with the first one right up until the bug being
+    // hunted. It exists because the strip lives on the bottom edge — where, on a phone, the thumb
+    // deck lives too (§4.12), and `tools/shot-ui.mjs` can only subtract rectangles it is given.
+    let legendRight = cx;
+    if (showRight) legendRight = lines > 1 ? Math.max(cx, x + legendRightWidth(state, size, u)) : m.w - x;
+    lastLegend[0] = x;
+    lastLegend[1] = y;
+    lastLegend[2] = Math.max(0, legendRight - x);
+    lastLegend[3] = rightY + heightAt('hud', size) - y;
+
+    if (showRight && lines > 1) {
+      // A SECOND LINE is part of the same block, so it starts where the first line starts. Drawn
+      // flush right (which is correct when it shares the row) it read as a broken layout: on a
+      // 390×844 phone at the 128×128 cap, row one began at x = 17 and row two at x = 130, flush to
+      // the opposite margin — two strips flung at the screen's two edges rather than one legend.
+      let rx = x;
+      if (seen) {
+        drawPortalIcon(ctx, rx, rightY, iconScale);
+        rx += ICON_SIZE.portal * iconScale + 2 * u;
+      }
+      drawAt(ctx, rightText, rx, rightY, 'hud', size, seen ? 'hudBright' : 'hudDim');
+    } else if (showRight) {
       // Once the exit is known the swatch is dropped for room, but the distance still names it —
       // so the icon travels with the number and the strip keeps its key to the crosshair on the map.
       if (seen) {
@@ -1704,14 +1801,19 @@ export function createMapView(options) {
    * @returns {number} UI pixels
    */
   function legendColumnWidth(state, size, u) {
-    const run = state.run;
-    const icon = Math.max(ICON_SIZE.gem, ICON_SIZE.oilW, ICON_SIZE.portal, ICON_SIZE.arrow) * Math.max(1, size) + 2 * u;
     // Every label sits right of the icon column, the distance included, so the rail is exactly as
     // wide as its longest label: "12/273" or "1,240m" — never "EXIT 1,240m" on one line.
-    let w = measureAt(gemsMemo(run.gems, run.gemsTotal), 'hud', size);
-    w = Math.max(w, measureAt('EXIT', 'hud', size), measureAt(YOU_LABEL, 'hud', size));
-    if (exitSeen(state)) w = Math.max(w, measureAt(distText(state), 'hud', size));
-    return icon + w;
+    return legendIconColumn(size, u) + legendColumnTextWidth(state, size);
+  }
+
+  /**
+   * Width of the rail's shared icon column: the widest swatch plus its gap.
+   * @param {number} size
+   * @param {number} u
+   * @returns {number} UI pixels
+   */
+  function legendIconColumn(size, u) {
+    return Math.max(ICON_SIZE.gem, ICON_SIZE.oilW, ICON_SIZE.portal, ICON_SIZE.arrow) * Math.max(1, size) + 2 * u;
   }
 
   /**
@@ -1743,7 +1845,7 @@ export function createMapView(options) {
     const seen = exitSeen(state);
     const pitch = legendRowPitch(size, u);
     // Icons share one column so the labels line up whatever each icon's own width is.
-    const textX = x + Math.max(ICON_SIZE.gem, ICON_SIZE.oilW, ICON_SIZE.portal, ICON_SIZE.arrow) * iconScale + 2 * u;
+    const textX = x + legendIconColumn(size, u);
     let ry = y + u;
 
     drawGemIcon(ctx, x, ry, iconScale);
@@ -1763,7 +1865,27 @@ export function createMapView(options) {
     if (seen) {
       // Found: the number that matters, under its swatch and in the brightest style in the rail.
       drawAt(ctx, distText(state), textX, ry + heightAt('hud', size) + 2 * u, 'hud', size, 'hudBright');
+      ry += heightAt('hud', size) + 2 * u;
     }
+    // The rail's box, reported the same way the strip's is (see `lastLegend`).
+    lastLegend[0] = x;
+    lastLegend[1] = y;
+    lastLegend[2] = textX - x + legendColumnTextWidth(state, size);
+    lastLegend[3] = ry + heightAt('hud', size) - y;
+  }
+
+  /**
+   * Widest label in the legend rail, at a given text scale.
+   * @param {GameState} state
+   * @param {number} size
+   * @returns {number} UI pixels
+   */
+  function legendColumnTextWidth(state, size) {
+    const run = state.run;
+    let w = measureAt(gemsMemo(run.gems, run.gemsTotal), 'hud', size);
+    w = Math.max(w, measureAt('OIL', 'hud', size), measureAt('EXIT', 'hud', size), measureAt(YOU_LABEL, 'hud', size));
+    if (exitSeen(state)) w = Math.max(w, measureAt(distText(state), 'hud', size));
+    return w;
   }
 
   /**
@@ -1842,10 +1964,26 @@ export function createMapView(options) {
     needsFullScan = true;
   }
 
+  /**
+   * Declare that nothing has been drawn yet this frame, so every rect this view publishes reads
+   * `w === 0` until the frame actually draws it.
+   *
+   * The counterpart of the `autoRect[2] = 0; attackRect[2] = 0;` pair at the top of `hud.render()`:
+   * a rect that answers "where is this widget on screen right now" has to be cleared by the frame,
+   * because the only code that could clear it otherwise is code the frame may never run.
+   * @returns {void}
+   */
+  function clearRects() {
+    lastCorner[2] = 0;
+    lastLegend[2] = 0;
+  }
+
   return {
     update,
     drawCorner,
     cornerRect: () => lastCorner,
+    legendRect: () => lastLegend,
+    clearRects,
     drawFull,
     exploredCount: () => explored,
     stats: () => stats,

@@ -224,21 +224,37 @@ export const FUEL = Object.freeze({
   DRAIN: 1,
   /**
    * Fraction of `fuelMax` at or below which `derived.lowFuel` is true (mirrored by `src/ui/hud.js`
-   * as `LOW_FUEL_FRACTION` — §4.6; raise both together).
-   * On the tank that is 24 s at level 1 and 37 s at the cap — ~78–120 tiles of walking, i.e.
+   * as `LOW_FUEL_FRACTION` and by `src/ui/audio.js` as `AUDIO.HEART.lowFraction` — §4.6; §2 forbids
+   * those files importing this one, so all three move together).
+   * On the tank that is 33 s at level 1 and 53 s at the cap — ~105–170 tiles of walking, i.e.
    * a warning long enough to reach the next flask but short enough to feel like an alarm.
-   * Raised from 0.20: measured on real levels the tank bottomed out at 24–41 % on a competent run,
-   * so at 0.20 the heartbeat, the red vignette, the HUD LOW chip and the torch-radius collapse were
-   * **never seen**. The alarm has to be reachable or the whole tension vocabulary is dead content.
+   *
+   * **Set from the measured tails, not from an average.** 0.20, then 0.25, were both chosen against
+   * the *mean* lowest tank and both left the alarm unreachable: a full descent fired it zero times,
+   * so the heartbeat (`audio.js`), the red vignette (`post.js`), the HUD LOW chip and the
+   * torch-radius collapse were content nobody saw. `feasibility.test.mjs` now prints the per-run
+   * **spread** of the lowest tank over 50 real winning runs, which is the only statistic that can
+   * answer "would a threshold of X fire?":
+   *
+   * ```
+   *   early (L2/3)  2× wander 0.388…0.810   ·  path-only 0.532…0.809
+   *   deep  (L10-12) 2× wander 0.284…0.645  ·  path-only 0.331…0.666
+   * ```
+   *
+   * 0.35 is the largest round value under the early band's worst run (0.388): the early floors stay
+   * silent — the promise "the first floors are generous" — while 6 of 30 deep runs reach the alarm.
+   * The critic's suggested 0.45 was measured here and fires in the early band, which is why the
+   * number is 0.35. `feasibility.test.mjs` asserts **both** halves of that (early silent, deep
+   * cued), so neither can die quietly again the way the deleted assertion did.
    */
-  LOW_FRACTION: 0.25,
+  LOW_FRACTION: 0.35,
   /**
    * Fraction of `fuelMax` the player must climb back above before the one-shot `lowFuel` event
-   * re-arms. The gap (0.32 vs 0.25) is hysteresis: without it, hovering at exactly 25 % would
-   * re-fire the heartbeat cue every few frames. One flask (35 % of the tank) always clears it,
-   * so every refuel re-arms the alarm — that is the 60–90 s tension loop.
+   * re-arms. The gap (0.42 vs 0.35) is hysteresis: without it, hovering at exactly the threshold
+   * would re-fire the heartbeat cue every few frames. One flask (35–44 % of the tank) always clears
+   * it from the threshold, so every refuel re-arms the alarm — that is the 60–90 s tension loop.
    */
-  REARM_FRACTION: 0.32,
+  REARM_FRACTION: 0.42,
   /**
    * Fuel-seconds an oil flask restores, as a fraction of the tank, **on level 1's tank**
    * (`TANK_START`). The fraction climbs to `OIL_FRACTION_END` as the tank grows to `TANK_END`, so a
@@ -278,8 +294,11 @@ export const FUEL = Object.freeze({
   /** Tank size once the maze stops growing (`CAP_LEVEL`), in fuel-seconds. */
   TANK_END: 150,
   /**
-   * Extra drain per level once the ramp starts (`LEVEL.DRAIN_RAMP_START`): 1.25× on level 10 and
-   * `DRAIN_MAX` (1.35×) from level 13.
+   * Extra drain per level once the ramp starts (`LEVEL.DRAIN_RAMP_START`): 1.25× on level 10,
+   * 1.42× at the size cap, and `DRAIN_MAX` (1.45×) from level 16. (It said 1.35× from level 13 —
+   * the ceiling this file carried two revisions ago, contradicting `DRAIN_MAX`'s own block forty
+   * lines below. In a file whose entire value is its commentary that is a defect, so
+   * `balance.test.mjs` now checks the ramp's shape against these numbers.)
    *
    * The ramp used to start at `CAP_LEVEL`, which meant drain was exactly 1 across the entire
    * playable curve — and because the tank (110→150 s) and the flask (35 % of the tank) scale
@@ -1673,8 +1692,13 @@ export function combatParams(level) {
 
 /**
  * The tuning block for one enemy kind.
+ *
+ * The return type is the *union*, not `typeof COMBAT.CRAWLER`: both blocks are frozen object
+ * literals, so TypeScript infers each field as its own literal type (`hp: 78` rather than `number`)
+ * and the wraith is therefore not assignable to the crawler's type. Naming the union is what makes
+ * the annotation true; `src/state/typecheck.test.mjs` is what noticed it was not.
  * @param {EnemyKind} kind
- * @returns {typeof COMBAT.CRAWLER}
+ * @returns {typeof COMBAT.CRAWLER | typeof COMBAT.WRAITH}
  */
 export function enemyStats(kind) {
   return kind === 'wraith' ? COMBAT.WRAITH : COMBAT.CRAWLER;

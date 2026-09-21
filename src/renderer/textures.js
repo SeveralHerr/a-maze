@@ -293,15 +293,111 @@ const COURSE_PHASE = 8;
  * as its own slab. The rails are now broken where they come from instead: every block paints its
  * bevel at its own strength and its face at its own tone (`paintBlock`).
  *
- * Four courses of 16 texels: with `MORTAR` taken off, a face is ~13 texels tall against ~29 wide —
- * the reference's landscape proportion (~2:1). The table spans exactly `SIZE` rows, so the last
+ * Four courses of 16 texels: with `BED` taken off, a face is 14 texels tall against 19–23 wide —
+ * the reference's landscape proportion (1.4–1.6:1). The table spans exactly `SIZE` rows, so the last
  * course wraps round the bottom of the texture into its top and the painting stays seamless.
  * @type {Int32Array}
  */
 const COURSES = Int32Array.of(0, 16, 32, 48, 64).map((y) => y + COURSE_PHASE);
 
-/** Mortar groove width in texels — the dark navy line between blocks. */
-const MORTAR = 3;
+/**
+ * Bed (horizontal) joint width in texels — the dark line under every course.
+ *
+ * **Two** of a 16-texel course (12.5 %), not three. Measured off the reference plate's masonry, the
+ * contiguous dark band between two block faces is ~10–13 % of a course. At three — plus the two
+ * shadow rows the face painter used to floor onto the bed's *own* tones — the band came out at 5 of
+ * 16 (31 %) and the wall read as light tiles floating on a black mesh: glazed subway tile, not a
+ * dungeon. The `COURSES` table (16-texel pitch) and the 64-texel horizontal wrap are untouched; a
+ * face is now 18–22 × 14 texels (1.3–1.6:1), still the reference's landscape proportion.
+ */
+const BED = 2;
+
+/**
+ * Head (vertical) joint width in texels — **one**, half the bed's.
+ *
+ * WHY they are not equal, though a mason's are: a 2-texel head joint runs the full height of a
+ * course, so together with the bed below it it closed a dark rectangle round every single block —
+ * a *frame* — and a wall of framed rectangles reads as glazed tile, not as masonry, whatever the
+ * tones inside them are. On the reference plate the bed joints are the dominant line and the head
+ * joints are barely there: blocks butt almost edge to edge and the courses are what the eye
+ * follows. At one texel the head joint still parts two faces of the same tone (and still carries
+ * the moss that grows out of it) without drawing the vertical half of the frame.
+ */
+const HEAD = 1;
+
+/**
+ * The joint grid owns `RAMPS.stone` steps 0–2; a block face never goes below this step.
+ *
+ * WHY one policy instead of six clamps: the bed, the bevel shadow, the weathering patches, the
+ * stain, the grain pits and the cracks each used to pick their own floor, and four of the six could
+ * land on the bed's tones. A face texel painted at a joint tone *is* a joint to the eye, so the mesh
+ * thickened wherever they collided — which is what made the joint band 5 texels wide where the code
+ * thought it was 3 — and past ~6 tiles the faces crushed into it and the wall stopped being masonry.
+ * One constant, referenced by every painter that darkens a face (`cutStone`), keeps that impossible.
+ */
+export const FACE_MIN_FRACTION = 0.375;
+
+/**
+ * Lowest `rampPickFlat`/`rampPickChunky` position a block face may take on `ramp`.
+ *
+ * Derived, not guessed, twice over: the step is `FACE_MIN_FRACTION` of the way up whichever ramp the
+ * tileset paints its stone from (so a 7-step ROCK and a 10-step SAND get the same *proportion* of
+ * their range reserved for joints, not the same absolute index), and the position is offset by 0.4
+ * of a step because those functions round — which leaves a tenth of a step of clearance from the
+ * rounding edge at −0.5.
+ *
+ * Exported because every tileset's wall painter is a copy of this one's and every copy carried the
+ * same bug: a dark block's face landing on the joint grid's own tones.
+ * @param {Uint8Array} ramp dark → light palette indices
+ * @returns {number} 0..1 position along `ramp`
+ */
+export function faceFloorT(ramp) {
+  const last = ramp.length - 1;
+  return (Math.round(last * FACE_MIN_FRACTION) - 0.4) / last;
+}
+
+/**
+ * Position along `ramp` for a joint bed at noise `n`: steps 1–2, and nothing else.
+ *
+ * WHY not steps 0–1, which is where every wall painter in this renderer used to put its bed: level
+ * 0 of every tint block of the raycaster's colormap IS the fog colour, and step 0 sits a handful of
+ * luminance units above it. The joints therefore crushed into the fog several tiles before the faces
+ * did, and a corridor at 6–10 tiles stopped reading as a wall and became disconnected light patches
+ * on black — glaring in a dim frame, invisible in a brightly lit one. One step up, the bed keeps
+ * 2–3× the fog's luminance at its darkest and still reads as a dark groove against faces that start
+ * at `faceFloorT`.
+ * @param {Uint8Array} ramp dark → light palette indices
+ * @param {number} n 0..1 noise
+ * @returns {number} 0..1 position along `ramp`
+ */
+export function bedToneT(ramp, n) {
+  return (1 + (n < 0 ? 0 : n > 1 ? 1 : n)) / (ramp.length - 1);
+}
+
+/** The Old Keep's own face floor: `RAMPS.stone` is nine steps, so this is step 3. */
+const FACE_MIN_STEP = Math.round((RAMPS.stone.length - 1) * FACE_MIN_FRACTION);
+const FACE_MIN_T = faceFloorT(RAMPS.stone);
+
+/**
+ * Darken the stone texel at `(x, y)` by `steps` ramp steps, never below `FACE_MIN_STEP`.
+ *
+ * The one way a face painter is allowed to cut into stone: it reads the step already there instead
+ * of naming a colour, so a crack, a pit or a stain is always *relative* to the block it sits on and
+ * can never be painted in the joint grid's own tones. Texels that are not stone (moss, a vine) are
+ * left alone.
+ * @param {Uint8Array} buf
+ * @param {number} x
+ * @param {number} y
+ * @param {number} steps ramp steps to descend
+ * @returns {void}
+ */
+function cutStone(buf, x, y, steps) {
+  const at = ((y & MASK) << 6) | (x & MASK);
+  const step = RAMPS.stone.indexOf(buf[at]);
+  if (step < 0) return;
+  const next = step - steps;
+  buf[at] = RAMPS.stone[next < FACE_MIN_STEP ? FACE_MIN_STEP : next];
+}
 
 /**
  * Block cell width in texels, including the mortar groove: `BLOCK_W_MIN … +BLOCK_W_SPREAD-1`.
@@ -357,19 +453,29 @@ function edgeFade(x, y) {
  * @returns {void}
  */
 function paintBlock(buf, mask, bx, by, bw, bh, seed, rng) {
-  const fw = bw - MORTAR;
-  const fh = bh - MORTAR;
+  const fw = bw - HEAD;
+  const fh = bh - BED;
   if (fw < 5 || fh < 5) return;
 
   // Per-block base tone: real masonry is not one colour, and this variation is most of what makes
-  // the wall read as blocks rather than as noise. The spread is wide (±0.2 of the ramp) because a
-  // narrower one measured only ~60 % of the reference's p95−p5 luminance range over a matched wall
-  // region — the difference between chiselled stone and a flat fill.
-  const baseT = 0.5 + rng.range(-0.24, 0.26);
+  // the wall read as blocks rather than as noise. Still wide enough to carry the reference's
+  // p95−p5 luminance range over a matched wall region, but half the spread it once had: drawn
+  // independently for only ~9 interior blocks per variant, ±0.25 put whole variants a ramp step
+  // apart (measured: wall[0] median texel luminance 51 against wall[1..3]'s 74), and since the
+  // raycaster picks the variant per tile by hash, a corridor then alternated tile by tile between
+  // light stone and near-black and read as patchwork. The chiselled block-to-block variation the
+  // comment above is defending survives at ±0.17; the *variant-to-variant* variation does not.
+  const baseT = 0.52 + rng.range(-0.14, 0.2);
   // Per-block bevel strength. Every course shares its joint heights (`COURSES`), so a uniform lit
   // top edge would fuse along a corridor into one bright rail per course; blocks that catch the
   // light at different strengths break that rail into chiselled edges, as worn stone does.
-  const bevel = rng.range(0.5, 1.2);
+  //
+  // The range used to reach 1.2, which at `+0.28 × bevel` lifted the top row up to 2.7 ramp steps
+  // above its own face. With a groove under it, that is not a chiselled edge — it is the lit half of
+  // a frame, and a frame drawn round every block on a wall is what makes stonework read as glazed
+  // tile. The reference plate's pillars carry no such frame: a block there is a broad mottled face
+  // whose edge is found by a faint change of tone, a step or so at most.
+  const bevel = rng.range(0.3, 0.7);
 
   for (let y = 0; y < fh; y++) {
     for (let x = 0; x < fw; x++) {
@@ -380,11 +486,15 @@ function paintBlock(buf, mask, bx, by, bw, bh, seed, rng) {
       // steps, so the block still reads as chiselled at the 1–3 px sizes the raycaster shows.
       if (y === 0 || x === 0) t += 0.28 * bevel;
       else if (y === 1 || x === 1) t += 0.13 * bevel;
-      if (y >= fh - 2 || x >= fw - 2) t -= 0.19;
-      if (y === fh - 1 || x === fw - 1) t -= 0.12;
-      // Never into the mortar tones (steps 0–1): on a dark block the shadowed bottom rows would
-      // otherwise merge with the joint below into one thick dark band.
-      if (t < 0.19) t = 0.19;
+      // Shadow: ONE row and column, ~0.9 of a ramp step down — a tone, not a value floor. Two rows
+      // at −0.19 then −0.31, floored onto step 2, put the face's own shadow on the bed's tones: the
+      // 3-texel joint below read as a contiguous 5-texel band, 31 % of a 16-texel course against the
+      // reference's 10–13 %, which is what turned coursed masonry into tiles on a black mesh.
+      if (y === fh - 1 || x === fw - 1) t -= 0.11;
+      // The joint grid owns steps 0–2 and the face starts at `FACE_MIN_STEP`. This is the floor that
+      // makes the 2-texel bed the *whole* dark band, and it also rescues a block whose `baseT` came
+      // out low: those used to be painted wholesale at joint tones and dissolved into the mesh.
+      if (t < FACE_MIN_T) t = FACE_MIN_T;
       put(buf, gx, gy, rampPickFlat(RAMPS.stone, t));
       mask[((gy & MASK) << 6) | (gx & MASK)] = 0;
     }
@@ -408,7 +518,9 @@ function paintBlock(buf, mask, bx, by, bw, bh, seed, rng) {
         const gx = bx + cx + x;
         const gy = by + cy + y;
         if (cx + x >= fw - 1 || cy + y >= fh - 1) continue;
-        put(buf, gx, gy, rampPickFlat(RAMPS.stone, baseT + dt));
+        // Clamped like every other face tone: a dark block's down-patch used to land on the bed's
+        // own step and paint a 4–7 × 3–5 hole through the face into the joint grid.
+        put(buf, gx, gy, rampPickFlat(RAMPS.stone, baseT + dt < FACE_MIN_T ? FACE_MIN_T : baseT + dt));
       }
     }
   }
@@ -429,7 +541,9 @@ function paintBlock(buf, mask, bx, by, bw, bh, seed, rng) {
         if (sx + x >= fw - 1 || sy + y >= fh - 1) continue;
         const at = (((by + sy + y) & MASK) << 6) | ((bx + sx + x) & MASK);
         const step = stone.indexOf(buf[at]);
-        if (step < 4) continue; // already dark: a stain on shadow is invisible and only muddies it
+        // Already dark: a stain on shadow is invisible and only muddies it. The threshold is two
+        // steps above the joint grid, so a stain can never darken a face onto a joint tone.
+        if (step < FACE_MIN_STEP + 2) continue;
         buf[at] = stone[step - 2];
       }
     }
@@ -455,8 +569,8 @@ function paintBlock(buf, mask, bx, by, bw, bh, seed, rng) {
         const at = (((by + fy + j) & MASK) << 6) | ((bx + fx + k) & MASK);
         const step = stone.indexOf(buf[at]);
         const next = bright ? step + 1 : step - 1;
-        // Never into the mortar tones (steps 0–1): a pit must not read as a hole in the joint grid.
-        if (step < 0 || next < 2 || next >= stone.length) continue;
+        // Never into the joint grid's tones: a pit must not read as a hole in the bond.
+        if (step < 0 || next < FACE_MIN_STEP || next >= stone.length) continue;
         buf[at] = stone[next];
       }
     }
@@ -482,8 +596,12 @@ function paintCrack(buf, bx, by, fw, fh, rng) {
   const len = Math.min(fh, 6 + rng.int(fh));
   for (let i = 0; i < len; i++) {
     if (cx < 0 || cx >= fw) break;
-    put(buf, bx + cx, by + cy, rng.chance(0.75) ? C.stoneDeep : C.stoneMortar);
-    if (rng.chance(0.28)) put(buf, bx + cx + drift, by + cy, C.stoneDark);
+    // Relative to the stone under it, never the named mortar colours. Painting a crack at
+    // `stoneDeep`/`stoneMortar` put it in exactly the two tones the joint grid uses, so a crack
+    // running eight rows down a face read as a hole in the bond rather than as a split in the
+    // stone — the invariant the grain pass above already enforces.
+    cutStone(buf, bx + cx, by + cy, rng.chance(0.75) ? 3 : 2);
+    if (rng.chance(0.28)) cutStone(buf, bx + cx + drift, by + cy, 1);
     cy += dy;
     if (cy < 0 || cy >= fh) break;
     if (rng.chance(0.42)) cx += drift;
@@ -512,25 +630,24 @@ function paintWall(seed, opts, edgeSeed) {
   const layout = createRng(edgeSeed);
 
   // 1. Mortar bed. Everything starts as a dark navy groove; blocks are laid on top.
-  //    Undithered (`rampPickFlat`): the bed sits between ramp steps 0 and 1, so an ordered dither
-  //    there is not smoothing a gradient — it paints a 2×2-texel checkerboard into every joint,
-  //    which at one tile from the eye is a 6–12 px chessboard running along the wall. Quantising the
-  //    (already chunky) noise instead gives flat `stoneMortar` with scattered `stoneShadow` pits,
+  //    Undithered (`rampPickFlat`): the bed spans exactly one ramp step (`bedToneT`), so an ordered
+  //    dither there is not smoothing a gradient — it paints a 2×2-texel checkerboard into every
+  //    joint, which at one tile from the eye is a 6–12 px chessboard running along the wall.
+  //    Quantising the (already chunky) noise instead gives a flat groove with scattered darker pits,
   //    for the same reason the block faces are undithered (see `rampPickFlat`).
   for (let y = 0; y < SIZE; y++) {
     for (let x = 0; x < SIZE; x++) {
       const n = fbmChunky(x, y, edgeSeed ^ 0x51a7);
-      buf[(y << 6) | x] = rampPickFlat(RAMPS.stone, 0.015 + n * 0.14);
+      buf[(y << 6) | x] = rampPickFlat(RAMPS.stone, bedToneT(RAMPS.stone, n));
       mask[(y << 6) | x] = 1;
     }
   }
 
   // 2. Courses of blocks in a running bond (each course starts at its own offset, so no seam runs
-  //    top to bottom). Widths are drawn to sum to exactly 64 so the row wraps seamlessly, and they
-  //    are wide — two landscape blocks across a tile face, as the reference's masonry is — rather
-  //    than three squares that foreshorten into portrait slivers on a grazing corridor wall.
-  //    The bond comes from `layout` (shared). A block reaching within `MORTAR` texels of a tile
-  //    edge is painted from a shared stream of its own, so it is the same stone in every variant.
+  //    top to bottom). Widths come from `layout` (shared) and are drawn to sum to exactly 64 so the
+  //    row wraps seamlessly — three landscape cells per course, see `BLOCK_W_MIN`. A block reaching
+  //    within `BED` texels of a tile edge is painted from a shared stream of its own, so it is the
+  //    same stone in every variant.
   const rows = courses.length - 1;
   for (let r = 0; r < rows; r++) {
     const y0 = courses[r];
@@ -544,13 +661,13 @@ function paintWall(seed, opts, edgeSeed) {
       // Never leave a sliver: if the remainder would be unusably thin, take it now.
       if (remaining - bw > 0 && remaining - bw < BLOCK_W_MIN) bw = remaining - BLOCK_W_MIN;
       const x0 = x & MASK;
-      if (x0 <= MORTAR || x0 + bw >= SIZE - MORTAR) {
+      if (x0 <= BED || x0 + bw >= SIZE - BED) {
         const shared = createRng((edgeSeed ^ Math.imul(r * 8 + b + 1, 0x9e3779b1)) >>> 0);
         paintBlock(buf, mask, x, y0, bw, bh, edgeSeed, shared);
       } else {
         paintBlock(buf, mask, x, y0, bw, bh, seed, rng);
         if (opts.cracks > 0 && rng.chance(opts.cracks)) {
-          paintCrack(buf, x, y0, bw - MORTAR, bh - MORTAR, rng);
+          paintCrack(buf, x, y0, bw - HEAD, bh - BED, rng);
         }
       }
       x += bw;
@@ -698,7 +815,11 @@ function paintFloor(seed, opts, edgeSeed) {
         if (mossN * (0.5 + deep) > 1 - moss * 0.72) {
           buf[(y << 6) | x] = rampPickChunky(RAMPS.moss, 0.1 + (mossN - 0.5) * 1.6, x, y);
         } else {
-          buf[(y << 6) | x] = rampPickChunky(RAMPS.cobble, 0.06 * (1 - deep) + noise * 0.09, x, y);
+          // Undithered, exactly as the wall's bed joint is (see `rampPickFlat`): this span is
+          // under two ramp steps wide, so an ordered dither here is not smoothing a gradient — it
+          // paints a 2×2-texel chessboard down every gap in the cobbles, and the near floor covers
+          // hundreds of screen pixels at the range where a texel is 6–12 of them.
+          buf[(y << 6) | x] = rampPickFlat(RAMPS.cobble, 0.06 * (1 - deep) + noise * 0.09);
         }
         continue;
       }
@@ -712,7 +833,12 @@ function paintFloor(seed, opts, edgeSeed) {
       t += (-f1x - f1y) * 0.012;
       if (edge < gapWidth + 1.6) t -= 0.14; // dark contact shadow at the stone's rim
       if (wet > 0 && noise > 1 - wet * 0.18 && r < 0.55) t += 0.3; // wet sheen
-      buf[(y << 6) | x] = rampPickChunky(RAMPS.cobble, t, x, y);
+      // Undithered for the same reason the wall's block faces are: the reference's cobbles are flat
+      // irregular patches of a few greys with hard edges, which is what quantising this (already
+      // chunky) noise without a dither produces. Dithered, the wet sheen and the stone's rounding
+      // came out as a visible checkerboard over several cobbles a tile — the exact artefact the
+      // wall painter documents at `rampPickFlat` and deliberately avoids.
+      buf[(y << 6) | x] = rampPickFlat(RAMPS.cobble, t);
     }
   }
 
@@ -827,7 +953,7 @@ function paintCeiling(seed, beam, plankSeed) {
         if (edge === 0) t -= 0.4; // shadowed joint between planks
         else if (edge === 1) t -= 0.16;
         else if (edge === 15) t += 0.14; // lit lower lip of the plank above
-        buf[(y << 6) | x] = rampPickChunky(RAMPS.wood, t, x, y);
+        buf[(y << 6) | x] = rampPickFlat(RAMPS.wood, t);
       }
     }
     // Knots: a dark ellipse with one lighter ring, twice per plank at most.
@@ -864,7 +990,7 @@ function paintCeiling(seed, beam, plankSeed) {
         if (edge === 0) t += 0.34;
         else if (edge === 1) t += 0.16;
         else if (edge >= 12) t -= 0.18;
-        buf[(y << 6) | x] = rampPickChunky(RAMPS.wood, t, x, y);
+        buf[(y << 6) | x] = rampPickFlat(RAMPS.wood, t);
       }
     }
     // Cast shadow on the plank just below the beam.

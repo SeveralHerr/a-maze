@@ -246,10 +246,72 @@ const FRUSTUM_MARGIN = 1;
 
 /**
  * Pixels between full lighting evaluations along a floor/ceiling row. Light varies smoothly, so
- * the level is interpolated in between; 12 px is the point where the error disappears under the
- * ordered dither and the lighting cost stops dominating the pass.
+ * the level is interpolated in between; 12 px was where the error disappeared under the ordered
+ * dither, and 16 is where it still does while costing a quarter less: mid-tier hardware (a 4× CPU
+ * throttle at the 128×128 cap) measured a world-pass p99 of 26.9 ms against a 33 ms frame, and this
+ * pass is the largest single item in it. Desktop headroom was never the constraint.
  */
-const LIGHT_SEG = 12;
+const LIGHT_SEG = 16;
+
+/**
+ * Texels per screen row below which a wall column gets the close-range grain pass.
+ *
+ * WHY it is needed at all: `PLAYER.RADIUS` is 0.22, so the eye can get 0.22 tiles from a wall face.
+ * There `lineH = 240/0.22 = 1091` rows, of which 240 are on screen — so the frame shows 240/1091 ×
+ * 64 = **14** of the texture's 64 texels. That is less than one 16-texel course: every block, joint
+ * and bevel is off screen and the wall becomes a handful of flat poster-paint rectangles. It is not
+ * a corner case in a 1-tile corridor; the side walls are within half a tile for most of a run.
+ *
+ * DERIVED, not picked: the threshold is "fewer than two 16-texel courses of masonry are on screen".
+ * A column shows `INTERNAL_H × stepTex` texels, so two courses is `32 / 240` — about 0.133 texels a
+ * row, 7.5× magnification, d ≈ 0.5 tiles. Above it there is still a bond to look at and nothing
+ * changes; below it the wall is one and a bit blocks tall and has nothing left to show. Deriving it
+ * also means a change to the course pitch or the internal height moves it, rather than leaving a
+ * literal behind that was right once.
+ *
+ * It is worth being tight about: a wall column below the threshold pays a multiply, an xor and a
+ * table read per pixel, and in a 1-tile corridor the side walls are the tallest thing on screen.
+ * Measured A/B in one process at the 128×128 cap, 1280×720: 0.2 cost ~0.10 ms a frame, this costs
+ * ~0.06, and `LIGHT_SEG` 12 → 16 gives ~0.04 back.
+ */
+const GRAIN_STEP_TEX = (2 * 16) / INTERNAL_H;
+
+/**
+ * Sub-texel stone grain: 64 shade-level offsets in 16.16, drawn from −1/0/+1 and balanced to sum to
+ * exactly zero, so the pass adds grain without shifting the wall's brightness by a single level.
+ *
+ * WHY it is keyed off the WALL HIT and not the screen: the grain has to be nailed to the stone.
+ * Hash the screen row instead and the pattern swims over the wall as the player walks, which reads
+ * as video noise rather than as granite. Both coordinates come off the hit — `texX8` along the face,
+ * `texPos` up it — so a fleck stays on the same speck of rock however the camera moves.
+ *
+ * The wall pass indexes this table through a hash of that position rather than with the position
+ * itself: used directly, the same 8×8 cell repeats on every texel and the wall wears a regular
+ * diagonal weave — a screen door, not granite.
+ */
+const GRAIN_FX = (() => {
+  const t = new Int32Array(64);
+  let sum = 0;
+  for (let i = 0; i < 64; i++) {
+    // A fixed, decorrelated pattern: the low bits of a cheap integer hash, mapped to -1/0/+1.
+    const hv = Math.imul(i * 2654435761, 0x9e3779b1) >>> 0;
+    const v = ((hv >>> 13) & 3) - 1; // -1, 0, 1, 2 -> clamp the 2
+    t[i] = v > 1 ? 1 : v;
+    sum += t[i];
+  }
+  // Drive the sum to zero so the pass is tonally neutral.
+  for (let i = 0; sum !== 0 && i < 64; i++) {
+    if (sum > 0 && t[i] > -1) {
+      t[i]--;
+      sum--;
+    } else if (sum < 0 && t[i] < 1) {
+      t[i]++;
+      sum++;
+    }
+  }
+  for (let i = 0; i < 64; i++) t[i] *= 65536;
+  return t;
+})();
 
 /**
  * Strength of one wall sconce relative to the player's torch at full tank. Below 1 on purpose: the
@@ -1984,9 +2046,14 @@ export function createRaycaster(canvas, options) {
           }
         }
       }
-      let texX = (wallX * TEX) | 0;
+      // Eighths of a texel along the face. `texX8 >> 3` is exactly the `(wallX * TEX) | 0` this
+      // used to compute (and the mirror is exactly `TEX - 1 - texX`, since flipping at eighth
+      // resolution and flooring is the same as flooring and flipping); the three spare bits are the
+      // sub-texel position the close-range grain pass needs, and cost nothing to carry.
+      let texX8 = (wallX * TEX * 8) | 0;
       // Mirror two of the four facings so neighbouring faces of the same block agree.
-      if (side === 0 ? rdx > 0 : rdy < 0) texX = TEX - 1 - texX;
+      if (side === 0 ? rdx > 0 : rdy < 0) texX8 = TEX * 8 - 1 - texX8;
+      let texX = texX8 >> 3;
       if (texX < 0) texX = 0;
       else if (texX >= TEX) texX = TEX - 1;
 
@@ -2093,6 +2160,30 @@ export function createRaycaster(canvas, options) {
               chalkIdx !== 0
                 ? colormap[(level << 8) | chalkIdx]
                 : colormap[colTint[j] | (level << 8) | tIdx[(ty << 6) | texX]];
+            cur += curStep;
+            pi += w;
+          }
+        } else if (stepTex < GRAIN_STEP_TEX) {
+          // Magnified past the point where the texture has detail left to give (`GRAIN_STEP_TEX`):
+          // add a sub-texel grain so a face the player is brushing past is pitted granite rather
+          // than a flat rectangle. Its own loop, so the common path below is untouched.
+          // The table is INDEXED BY A HASH of the sub-texel position, not by the position itself:
+          // indexed directly, the same 8×8 cell repeats on every texel and the wall wears a regular
+          // diagonal weave — a screen door, not granite. Hashed, the grain is aperiodic and still
+          // world-stable, because both coordinates come off the wall hit. The column's half of the
+          // hash is hoisted; the pixel pays one multiply, an xor and a table read.
+          const grainSeed = Math.imul(texX8 | 0, 0x27d4eb2d);
+          for (let y = from; y < to; y++) {
+            const ty = (texPos >> 16) & (TEX - 1);
+            // Eighths of a texel up the face — world-stable, so the grain stays on the stone.
+            const grainRow = (texPos >> 13) & (TEX * 8 - 1);
+            texPos += stepFx;
+            const j = y & 3;
+            const gh = Math.imul(grainSeed ^ grainRow, 0x9e3779b1);
+            let level = (cur + colBayer[j] + GRAIN_FX[(gh >>> 12) & 63]) >> 16;
+            if (level < 0) level = 0;
+            else if (level > LEVEL_MAX) level = LEVEL_MAX;
+            buf[pi] = colormap[colTint[j] | (level << 8) | tIdx[(ty << 6) | texX]];
             cur += curStep;
             pi += w;
           }

@@ -256,3 +256,35 @@ test('a tampered save cannot restore more chalk or reserve than the run has earn
   assert.equal(b.run.reserve, b.perks.siphonCap, `reserve restored as ${b.run.reserve}`);
   assert.ok(b.run.fuel <= b.run.fuelMax, 'and fuel is still clamped to the tank');
 });
+
+test('sanitizeRunSave rejects bit strings of the right length but the wrong alphabet', () => {
+  // `sanitizeMid` checked the LENGTH of `taken`/`explored` but not their characters, so a save with
+  // right-sized garbage passed sanitisation, `applyMid` then got null from `decodeBits` and returned
+  // false, and the whole mid-level — pose, explored grid, taken items, chalk — was silently dropped.
+  // The floor restarted under the message "saved level does not match the level built", which is the
+  // message for a *generator* change: a misleading diagnosis of a malformed file.
+  const a = playedAndPaused(3, 33, 20);
+  const save = snapshotMidLevel(a);
+  assert.ok(save !== null);
+  const good = /** @type {any} */ (save);
+  assert.ok(sanitizeRunSave(JSON.parse(JSON.stringify(good))) !== null, 'the real save is accepted');
+
+  for (const field of ['taken', 'explored']) {
+    for (const ch of ['!', ' ', '-', '_', '\u00e9']) {
+      const broken = JSON.parse(JSON.stringify(good));
+      broken.mid[field] = ch.repeat(good.mid[field].length);
+      assert.equal(
+        sanitizeRunSave(broken),
+        null,
+        `mid.${field} of '${ch}' x ${good.mid[field].length} must be rejected at load time`,
+      );
+    }
+    // Padding is only legal in the last two slots.
+    const misplaced = JSON.parse(JSON.stringify(good));
+    const s = good.mid[field];
+    if (s.length > 4) {
+      misplaced.mid[field] = s.slice(0, 1) + '=' + s.slice(2);
+      assert.equal(sanitizeRunSave(misplaced), null, `mid.${field} with padding in the middle is rejected`);
+    }
+  }
+});

@@ -322,6 +322,40 @@ test('moveCircle: a body that starts inside a wall can escape', () => {
   assert.ok(out[0] > 0.5 && out[1] > 0.5, 'moved out of the wall rather than locking up');
 });
 
+test('moveCircle: the escape hatch never carries a body off the map', () => {
+  // The escape hatch ("a centre inside a wall may move freely") had no termination condition
+  // outside the map: `solidAt` calls every out-of-bounds tile solid, so once the centre crossed the
+  // border the hatch fired on every substep for ever and the body drifted away permanently — it
+  // could never re-enter, because every tile it stood on was "solid". Measured before the fix: a
+  // 1x1 all-wall map left the player at x = 1.24, off the world.
+  const out = new Float64Array(4);
+  const r = PLAYER.RADIUS;
+
+  // A 1x1 all-wall map: nowhere legal to stand at all, and the body must still not leave it.
+  const tiny = new Uint8Array([TILE.WALL]);
+  moveCircle(tiny, 1, 1, 0.5, 0.5, 6, 6, r, out);
+  assert.ok(out[0] >= 0 && out[0] <= 1, `x stayed on the map: ${out[0]}`);
+  assert.ok(out[1] >= 0 && out[1] <= 1, `y stayed on the map: ${out[1]}`);
+
+  // A solid map with room to stand: the body is clamped to a legal centre, not flung past it.
+  const solid = new Uint8Array(5 * 5).fill(TILE.WALL);
+  for (const [dx, dy] of [[9, 0], [-9, 0], [0, 9], [0, -9], [9, 9], [-9, -9]]) {
+    moveCircle(solid, 5, 5, 2.5, 2.5, dx, dy, r, out);
+    assert.ok(out[0] >= 0 && out[0] <= 5, `x left the map going (${dx},${dy}): ${out[0]}`);
+    assert.ok(out[1] >= 0 && out[1] <= 5, `y left the map going (${dx},${dy}): ${out[1]}`);
+    assert.ok(Number.isFinite(out[0]) && Number.isFinite(out[1]), 'no NaN');
+  }
+
+  // Fired from inside the border wall of a real maze, hard enough to clear it several times over.
+  const maze = mazeFrom(TWISTY);
+  for (let i = 0; i < 64; i++) {
+    const a = (i / 64) * TAU;
+    moveCircle(maze.tiles, maze.width, maze.height, 0.5, 0.5, Math.cos(a) * 40, Math.sin(a) * 40, r, out);
+    assert.ok(out[0] >= 0 && out[0] <= maze.width, `x left the map at angle ${i}: ${out[0]}`);
+    assert.ok(out[1] >= 0 && out[1] <= maze.height, `y left the map at angle ${i}: ${out[1]}`);
+  }
+});
+
 // ─── Line of sight ───────────────────────────────────────────────────────────────────────────
 
 test('hasLineOfSight: blocked by walls, clear along a corridor', () => {

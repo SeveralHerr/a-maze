@@ -118,23 +118,52 @@ export function collectLayout(draw) {
 
 /**
  * Check a frame's boxes against the layout rules. Returns human-readable problems (empty = clean).
+ *
+ * Three rules, two of them added after the critic found defects that all eighteen geometry tests
+ * called clean:
+ * 1. **Gutter.** A box must not only stay on the surface, it must keep `gutter` UI pixels clear of
+ *    every edge. The old rule was `a.x >= 0` — a zero-pixel gutter, which is not a layout.
+ * 2. **Overprint**, unchanged: no two laid-out boxes may intersect.
+ * 3. **Clear space.** Two lines of TEXT that share a row must be separated by `minGap` pixels of
+ *    horizontal white. Strict intersection alone called `128×128·MAPPED 91%` — a separator dot
+ *    with literally zero space on either side of it — clean.
+ * 4. **Panel containment**, unchanged.
  * @param {LayoutBox[]} boxes
- * @param {{w:number, h:number}} surface UI-pixel size of the surface
+ * @param {{w:number, h:number, u?:number}} surface UI-pixel size of the surface (`u` = its unit)
+ * @param {{gutter?:number, minGap?:number}} [options] override the two spacing rules. `gutter`
+ *   defaults to one surface unit — the smallest margin that reads as deliberate at every viewport —
+ *   and `minGap` to `2 ×` the larger of the two lines' text scales.
  * @returns {string[]}
  */
-export function auditLayout(boxes, surface) {
+export function auditLayout(boxes, surface, options) {
+  const u = typeof surface.u === 'number' && surface.u > 0 ? surface.u : 1;
+  const gutter = options !== undefined && Number.isFinite(options.gutter) ? Number(options.gutter) : 2 * u;
+  /** @param {LayoutBox} a @param {LayoutBox} b @returns {number} */
+  const gapFor = (a, b) =>
+    options !== undefined && Number.isFinite(options.minGap) ? Number(options.minGap) : 2 * Math.max(a.unit, b.unit);
   const texts = boxes.filter((b) => b.kind === 'text' || b.kind === 'art');
   const panels = boxes.filter((b) => b.kind === 'panel');
   /** @type {string[]} */
   const problems = [];
   for (let i = 0; i < texts.length; i++) {
     const a = texts[i];
-    if (a.x < 0 || a.y < 0 || a.x + a.w > surface.w || a.y + a.h > surface.h) {
-      problems.push(`"${a.label}" leaves the ${surface.w}×${surface.h} surface at ${a.x},${a.y} ${a.w}×${a.h}`);
+    if (a.x < gutter || a.y < gutter || a.x + a.w > surface.w - gutter || a.y + a.h > surface.h - gutter) {
+      problems.push(
+        `"${a.label}" at ${a.x},${a.y} ${a.w}×${a.h} does not keep the ${gutter}px gutter inside the ${surface.w}×${surface.h} surface`,
+      );
     }
     for (let j = i + 1; j < texts.length; j++) {
       const b = texts[j];
       if (intersects(a, b)) problems.push(`"${a.label}" overprints "${b.label}"`);
+      // Two lines of text on the same row: an icon may hug its label (that is what makes it a
+      // swatch), two words may not run into each other.
+      else if (a.kind === 'text' && b.kind === 'text' && a.y < b.y + b.h && b.y < a.y + a.h) {
+        const need = gapFor(a, b);
+        const clear = a.x < b.x ? b.x - (a.x + a.w) : a.x - (b.x + b.w);
+        if (clear < need) {
+          problems.push(`"${a.label}" and "${b.label}" share a row with ${clear}px of clear space, under the ${need}px minimum`);
+        }
+      }
     }
     for (const p of panels) {
       if (!intersects(a, p)) continue;

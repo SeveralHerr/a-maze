@@ -1,0 +1,35 @@
+// The type-check contract for src/input. Every file in this module opens with `// @ts-check`; this
+// is what makes that marker mean something (`src/input/typecheck.test.mjs` runs it as part of
+// `npm test`, and `npx tsc -p src/input` runs it by hand).
+//
+// WHY it exists here specifically: this module's public surface is a set of JSDoc typedefs that
+// OTHER modules code against — `Input`, `InputOptions`, `TouchOverlay`, `BindingTables`. The
+// gauntlet found `Input.updateOverlay` typed two-thirds of a `GameState` narrower than the overlay
+// actually reads, which let a caller pass `{phase:'playing'}`, type-check cleanly, and silently get
+// a deck with the wrong buttons and no swing ring. An annotation nothing runs is decoration, and
+// the annotation is the whole contract in a repo with no build step.
+//
+// `files` is the list this MODULE owns, not a glob: a diagnostic reported in a file outside it —
+// `src/core/types.js`, `src/core/math.js` — is not this builder's to fix, and a gate that goes red
+// for someone else's edit is a gate that gets ignored. `typecheck.test.mjs` filters on exactly
+// this list.
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    // Not `strict`: the codebase is JSDoc-annotated JavaScript, not TypeScript, and strict null
+    // checks over it would report thousands of "possibly null" on values the runtime guards
+    // deliberately (this module reaches every global through an injectable `env` that is allowed
+    // to be absent). What is enforced here is that the ANNOTATIONS agree with the code — wrong
+    // argument counts, wrong literal types, missing properties.
+    "strict": false,
+    "skipLibCheck": true,
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022", "DOM"],
+    "types": []
+  },
+  "files": ["bindings.js", "touch-overlay.js", "input.js", "fullscreen.js"]
+}

@@ -488,8 +488,29 @@ const FUEL_SEGMENTS = 16;
 /** Segments between the heavy quarter-tank ticks. */
 const FUEL_TICK_EVERY = 4;
 
-/** Fraction of `fuelMax` at or below which the gauge goes red (mirrors `FUEL.LOW_FRACTION`). */
-const LOW_FUEL_FRACTION = 0.25;
+/**
+ * Fraction of `fuelMax` at or below which the gauge goes red (mirrors `FUEL.LOW_FRACTION`).
+ *
+ * SEAM (state gauntlet round 2): retuned 0.25 → 0.35 in `src/state/balance.js` so the low-fuel
+ * alarm is reachable at all — measured, it fired zero times across a whole descent at 0.25. §2
+ * forbids importing `balance.js` here, and ARCHITECTURE.md §4.6 requires `balance.js`, `hud.js` and
+ * `audio.js` to move together, so this is the `hud.js` third of that move. Left at 0.25 the gauge
+ * would stay amber through the first third of the warning the sim is already sounding.
+ */
+const LOW_FUEL_FRACTION = 0.35;
+
+/**
+ * Height of the on-screen thumb deck in CSS pixels (§4.12): the bottom inset, the primary button,
+ * the row gap and the system row.
+ *
+ * SEAM, the same shape as `LOW_FUEL_FRACTION` above: the authority is `DECK` in
+ * `src/input/touch-overlay.js` (`INSET` 12 + `PRIMARY_H` 92 + `ROW_GAP` 18 + `SYS_MIN_H` 44) and §2
+ * forbids `src/ui` importing `src/input`, so it is mirrored here and the two must be retuned
+ * together. It is only ever used to keep the full map's legend OFF the deck, so a mirror that has
+ * drifted a few pixels low costs clearance, not correctness — and `tools/shot-ui.mjs` subtracts the
+ * real rectangles every run and fails on an overlap, which is what actually holds the promise.
+ */
+const TOUCH_DECK_CSS_H = 12 + 92 + 18 + 44;
 
 /**
  * Seconds the refill flare lasts. Long enough to be felt as an event, short enough that chaining
@@ -499,6 +520,23 @@ const REFILL_FLARE_TIME = 0.75;
 
 /** Fuel-seconds gained in one frame below which a rise is drain jitter rather than a refuel. */
 const REFILL_MIN = 0.5;
+
+/**
+ * How much of the HUD survives behind the pause menu.
+ *
+ * It is not zero, because the player is still reading the torch: pausing to think about a corridor
+ * and being told nothing about how much oil is left is the one thing a pause screen must not do.
+ *
+ * It is much lower than the 0.45 it shipped at, because the pause PANEL is modal and lands on top
+ * of the top row: at 1280×720 its edge falls at y = 18 while the depth plaque behind it runs
+ * y = 14…30, so half a row of letters stood above the panel and the rest was covered, and its left
+ * edge cut the fuel gauge's clock down the middle. At 0.45 that reads as a rendering fault. At 0.22
+ * the covered readouts read as what they are — the backdrop the modal is sitting on — and the
+ * panel's own footer repeats the depth, the score, the time and the mapped percentage anyway, so
+ * nothing the player needs is lost. (The alternative, clamping the panel clear of the top row, does
+ * not fit: at 1280×720 the panel is 324 of the surface's 360 UI pixels tall.)
+ */
+const PAUSED_DIM = 0.22;
 
 /** Score pops live in a fixed pool; more than this on screen at once is unreadable anyway. */
 const MAX_POPS = 8;
@@ -657,6 +695,12 @@ function intWidth(n, size) {
  */
 
 /**
+ * One widget's box in CLIENT (CSS page) coordinates, so it compares directly against a
+ * `getBoundingClientRect()` from the touch overlay's DOM buttons. See {@link Hud.rects}.
+ * @typedef {{x:number, y:number, w:number, h:number}} Rect
+ */
+
+/**
  * The HUD.
  * @typedef {Object} Hud
  * @property {(state:GameState, frameStats?:FrameStats|null, alpha?:number) => void} render
@@ -682,7 +726,7 @@ function intWidth(n, size) {
  * @property {(on:boolean) => void} setTouchLayout  tell the HUD the on-screen thumb deck is live
  *   (§4.12). main.js passes `input.isTouch`, exactly as it does for `setAttackButton`. It moves the
  *   corner map to the top right in BOTH modes, because the bottom right belongs to the deck.
- * @property {() => {cornerMap:{x:number,y:number,w:number,h:number}|null, attack:{x:number,y:number,w:number,h:number}|null}} rects
+ * @property {() => {cornerMap:Rect|null, attack:Rect|null, mapLegend:Rect|null}} rects
  *   Where the HUD widgets a touch control could collide with were drawn last frame, in CLIENT
  *   coordinates (so they compare directly against `getBoundingClientRect()`), or null each when the
  *   widget was not drawn. For `tools/shot-ui.mjs`, which gates that nothing overlaps (§4.12).
@@ -942,6 +986,22 @@ export function createHud(overlayCanvas, options) {
   }
 
   /**
+   * The bottom edge the thumb deck owns, in UI pixels — 0 when there is no deck.
+   *
+   * `TOUCH_DECK_CSS_H` is in CSS pixels because that is the space the DOM overlay is laid out in;
+   * one UI pixel is `m.px` device pixels and one CSS pixel is `m.devH / m.cssH` of them, so the
+   * conversion is the ratio of the two. Rounded UP: a reservation that is half a pixel short is
+   * the collision it was meant to prevent.
+   * @param {SurfaceMetrics} m
+   * @returns {number}
+   */
+  function deckHeightUi(m) {
+    if (!touchLayout) return 0;
+    if (!(m.cssH > 0) || !(m.devH > 0) || !(m.px > 0)) return 0;
+    return Math.ceil((TOUCH_DECK_CSS_H * (m.devH / m.cssH)) / m.px);
+  }
+
+  /**
    * @param {string} text
    * @returns {void}
    */
@@ -1136,9 +1196,17 @@ export function createHud(overlayCanvas, options) {
    * @returns {void}
    */
   function render(state, frameStats, alpha) {
-    // A button is only clickable in a frame that drew it (see `drawAutoButton` / `drawAttackButton`).
+    // A widget only exists on screen in a frame that drew it (see `drawAutoButton` /
+    // `drawAttackButton` / `MapView.drawCorner`), so every rect `rects()` publishes is owned by the
+    // FRAME and cleared here. The corner map's used to be cleared inside `drawCorner`, which is
+    // skipped on every frame this function returns early, on every frame the map is not in 'corner'
+    // and on every frame the map is locked — so `rects().cornerMap` reported a phantom window on
+    // the game-over screen and with the map off, and `tools/shot-ui.mjs`'s collision gate was
+    // measuring it. A gate that cannot go red is not a gate (CLAUDE.md, "A PASSING gate is guilty
+    // too").
     autoRect[2] = 0;
     attackRect[2] = 0;
+    mapView.clearRects();
     const ctx = surface.beginFrame();
     if (ctx === null || state === null || typeof state !== 'object') return;
 
@@ -1151,7 +1219,7 @@ export function createHud(overlayCanvas, options) {
     if (m.w < 32 || m.h < 32) return;
 
     // The HUD dims behind the pause menu instead of vanishing: the player is still reading it.
-    const globalAlpha = (phase === 'paused' ? 0.45 : 1) * (0.25 + 0.75 * anim.intro);
+    const globalAlpha = (phase === 'paused' ? PAUSED_DIM : 1) * (0.25 + 0.75 * anim.intro);
     const prevAlpha = ctx.globalAlpha;
     ctx.globalAlpha = prevAlpha * globalAlpha;
 
@@ -1181,7 +1249,12 @@ export function createHud(overlayCanvas, options) {
       // The map's ground covers the whole surface, so the gauge is drawn *after* it — but the map
       // needs the gauge's box first (beside it on a wide screen, under it on a phone), which is
       // why the measurement above is separate from the drawing.
-      mapView.drawFull(ctx, m, state, anim.clock, reduced, 3 * m.u + fuelPanelW, 3 * m.u + fuelPanelH);
+      // The bottom of the WHOLE top-left block, health bar included (`healthPanelH` is 0 in
+      // Classic Descent, so that layout is unchanged to the pixel). Passing the fuel panel's
+      // bottom alone put the map's header on the row the LIFE panel then drew over, and because
+      // the panel is drawn after the map the header simply vanished under it: at 390×844 the
+      // header read "ı×10  MAPPED 3%" with `DEPTH 1 · 1` behind the plaque.
+      mapView.drawFull(ctx, m, state, anim.clock, reduced, 3 * m.u + fuelPanelW, 3 * m.u + fuelPanelH + healthPanelH, deckHeightUi(m));
       drawFuelGauge(ctx, state, m, reduced);
       // Health stays on the full map too, for exactly the reason the fuel gauge does: the question
       // the map screen has to keep answering is "can I afford to stand here reading this", and in
@@ -2039,10 +2112,18 @@ export function createHud(overlayCanvas, options) {
   /**
    * Where the HUD widgets a touch control could land on top of were drawn last frame, in client
    * coordinates (§4.12). See the `rects` entry on {@link Hud}.
-   * @returns {{cornerMap:{x:number,y:number,w:number,h:number}|null, attack:{x:number,y:number,w:number,h:number}|null}}
+   * @returns {{cornerMap:Rect|null, attack:Rect|null, mapLegend:Rect|null}}
    */
   function rects() {
-    return { cornerMap: toClientRect(mapView.cornerRect()), attack: toClientRect(attackRect) };
+    return {
+      cornerMap: toClientRect(mapView.cornerRect()),
+      attack: toClientRect(attackRect),
+      // The full map's legend. It is only ever drawn in FULL, so it is null on every other frame —
+      // and it is here because it lives on the bottom edge, which on a phone belongs to the thumb
+      // deck (§4.12). `tools/shot-ui.mjs` intersects every key this object carries, so publishing
+      // the rectangle is all it takes for the gate to cover it.
+      mapLegend: toClientRect(mapView.legendRect()),
+    };
   }
 
   /**

@@ -222,6 +222,20 @@ const levelData = {
 
 // ─── The fake state ──────────────────────────────────────────────────────────────────────────
 
+/** The depth the fixture is on; named because both `state.level` and the boon offer need it. */
+const levelValue = Number.isFinite(levelParam) ? clamp(Math.round(levelParam), 1, 40) : 3;
+
+/**
+ * The mode's saved record and purse. `state.best` and `state.progress` are LIVE REFERENCES into
+ * `profiles[mode]` in the real game (§3), so the fixture aliases them the same way — a preview that
+ * kept two copies would show the Shrine spending a purse the title screen never sees.
+ * @type {import('../core/types.js').Profile}
+ */
+const classicProfile = {
+  best: { score: 12750, level: 6 },
+  progress: { purse: 140, ranks: { reservoir: 2, richOil: 1, chalk: 3, whisper: 1 }, boonLevel: 0 },
+};
+
 /**
  * A complete `GameState` (§3), built by hand. Every field the UI reads is present and plausible;
  * the preview mutates it directly, which is the one place that is allowed to, because there is no
@@ -232,7 +246,7 @@ const state = {
   phase: 'playing',
   time: 0,
   phaseTime: 0,
-  level: Number.isFinite(levelParam) ? clamp(Math.round(levelParam), 1, 40) : 3,
+  level: levelValue,
   seed: 0x5eed,
   levelData: /** @type {any} */ (levelData),
   player: { x: 1.5, y: 1.5, angle: 0, px: 1.5, py: 1.5, pangle: 0, vx: 0, vy: 0, bob: 0, bobAmp: 0, shake: 0 },
@@ -252,8 +266,19 @@ const state = {
     refuels: 4,
     distance: 1240,
     mapFound: mapLockParam !== '1' && mapLockParam !== 'found',
+    // The unlocks wave (§4.9) and New Descent (§4.11) fields. Present because `RunStats` requires
+    // every one of them: a fixture that is a subset of the real shape is a harness that cannot
+    // show what the real game shows, and it is exactly what the typecheck gate is for.
+    chalk: 12,
+    reserve: 30,
+    emberUsed: false,
+    hp: 4,
+    hpMax: 6,
+    kills: 3,
+    iframes: 0,
+    endCause: /** @type {'torch'|'slain'} */ ('torch'),
   },
-  best: { score: 12750, level: 6 },
+  best: classicProfile.best,
   settings: {
     volume: 0.8,
     music: 0.55,
@@ -265,17 +290,47 @@ const state = {
     reducedMotion,
     invertLook: false,
     fullscreen: true,
+    autoExplore: false,
   },
-  derived: { exitDist: 14, nearExit: 0.2, lowFuel: lowFuel },
+  derived: { exitDist: 14, nearExit: 0.2, lowFuel: lowFuel, scrollSense: 0, threat: 0 },
   events: [],
+  // New Descent (§4.11). The preview drives Classic unless a screen asks otherwise, so the mode
+  // fields are the quiet defaults — but they are PRESENT, because `GameState` says they always are.
+  mode: 'classic',
+  profiles: {
+    classic: classicProfile,
+    combat: { best: { score: 0, level: 0 }, progress: { purse: 0, ranks: {}, boonLevel: 0 } },
+  },
+  enemies: [],
+  // `buffer` joined `AttackState` in §3 with this wave's contract catch-up; PRESENT here for the
+  // same reason as every other field in this literal — the harness state must have `GameState`'s
+  // real shape or it stops standing in for one.
+  attack: { st: 0, t: 0, hits: 0, buffer: 0 },
+  // The unlocks wave's fields (§4.9): a purse part-spent, a few ranks owned, and — with `?boon=1`
+  // or `?screen=boon` — a boon waiting on the level-complete screen.
+  progress: classicProfile.progress,
+  perks: {
+    tankMult: 1.3,
+    oilMult: 1.12,
+    drainMult: 1,
+    emberSeconds: 0,
+    siphonCap: 0,
+    flame: 1,
+    reveal: 3,
+    oilSense: 0,
+    scrollSense: 0,
+    whisper: 4,
+    lodestone: 0,
+    chalk: 16,
+    magnet: 0,
+    gemPurse: 1,
+  },
+  offer:
+    boonParam || screenParam === 'boon'
+      ? { open: true, level: levelValue, ids: ['whisper', 'appraiser', 'ember'] }
+      : { open: false, level: 0, ids: [] },
+  marks: [],
 };
-// The unlocks wave's fields (§4.9): a purse part-spent, a few ranks owned, and — with `?boon=1` or
-// `?screen=boon` — a boon waiting on the level-complete screen.
-/** @type {any} */ (state).progress = { purse: 140, ranks: { reservoir: 2, richOil: 1, chalk: 3, whisper: 1 }, boonLevel: 0 };
-/** @type {any} */ (state).offer =
-  boonParam || screenParam === 'boon'
-    ? { open: true, level: state.level, ids: ['whisper', 'appraiser', 'ember'] }
-    : { open: false, level: 0, ids: [] };
 
 // ─── Unlocks (§4.9) ──────────────────────────────────────────────────────────────────────────
 
@@ -406,6 +461,7 @@ const frame = {
   turn: 0,
   lookDX: 0,
   pressed: new Set(),
+  attackHeld: false,
 };
 
 /**

@@ -55,6 +55,101 @@ for (const [i, def] of TILESETS.entries()) {
   });
 }
 
+// ─── The joint grid ───────────────────────────────────────────────────────────────
+//
+// Every tileset's wall painter began as a copy of the Old Keep's, so every one of them inherited
+// its two joint defects, and `textures.test.mjs` can only see the Keep. What went wrong there:
+//
+//   1. The bond drew TWO shadow rows on each face and nothing stopped a dark block's face landing
+//      on the bed's own tones, so the contiguous dark band between two courses reached five texels
+//      of a sixteen-texel course (31 %) against ~10–13 % measured off the reference plate. Rendered,
+//      that is not coursed stone: it is light tiles floating on a near-black mesh.
+//   2. The bed was painted at the bottom TWO steps of its ramp, a handful of luminance units above
+//      the fog colour — and level 0 of every tint block of the raycaster's colormap IS the fog
+//      colour. The joints therefore crushed into the fog several tiles before the faces did, and a
+//      corridor at 6–10 tiles became disconnected light patches on black.
+//
+// Both are now one shared policy (`faceFloorT` / `bedToneT` in `textures.js`), and both are
+// measured here on every floor of the dungeon rather than on the first one only.
+
+/** Rec. 601 luminance of a palette index. */
+const lumOf = (/** @type {number} */ i) =>
+  0.299 * PALETTE_RGB[i * 3] + 0.587 * PALETTE_RGB[i * 3 + 1] + 0.114 * PALETTE_RGB[i * 3 + 2];
+
+/**
+ * Bed-joint geometry and tone of one wall variant, without knowing its bond.
+ *
+ * Tileset-agnostic on purpose: each one has its own ramp, course height and palette, so the joint
+ * tone is found by thresholding against the variant's own FACE tone (its 75th percentile) rather
+ * than against a constant. Anchoring on the 75th and not the median matters — when the joint grid
+ * grows past half the texture, as it had, the median IS the joint and a median-anchored threshold
+ * reports a perfectly healthy wall.
+ * @param {Uint8Array} ix
+ * @returns {{beds:number, band:number, bedLum:number}}
+ */
+function jointStats(ix) {
+  const lums = Array.from(ix, lumOf);
+  const sorted = [...lums].sort((a, b) => a - b);
+  const thr = sorted[Math.floor(sorted.length * 0.75)] * 0.6;
+  const joint = (/** @type {number} */ x, /** @type {number} */ y) =>
+    lums[((y & (SIZE - 1)) << 6) | (x & (SIZE - 1))] < thr;
+  /** @type {number[]} */
+  const beds = [];
+  for (let y = 0; y < SIZE; y++) {
+    let n = 0;
+    for (let x = 0; x < SIZE; x++) if (joint(x, y)) n++;
+    if (n > SIZE * 0.6) beds.push(y);
+  }
+  // One sample per bed, at its last row (a 2-texel bed contributes two rows, one bed).
+  const last = beds.filter((y) => !beds.includes((y + 1) & (SIZE - 1)));
+  /** @type {number[]} */
+  const bands = [];
+  /** @type {number[]} */
+  const bedLums = [];
+  for (const bed of last) {
+    for (let x = 0; x < SIZE; x++) {
+      if (joint(x, bed)) bedLums.push(lums[(bed << 6) | x]);
+      // Skip a column that is a HEAD joint here: it is a vertical joint by design, not the band
+      // between two faces, and it is what makes a naive longest-run measurement useless.
+      if (joint(x, bed - 6) || joint(x, bed + 6)) continue;
+      let run = 0;
+      for (let y = bed; run <= SIZE && joint(x, y); y--) run++;
+      for (let y = bed + 1; run <= SIZE && joint(x, y); y++) run++;
+      bands.push(run);
+    }
+  }
+  bands.sort((a, b) => a - b);
+  bedLums.sort((a, b) => a - b);
+  return { beds: last.length, band: bands[bands.length >> 1] || 0, bedLum: bedLums[bedLums.length >> 1] || 0 };
+}
+
+test('every coursed wall on every floor keeps a thin joint that does not crush to fog', () => {
+  let masonry = 0;
+  for (const [i, def] of TILESETS.entries()) {
+    const set = createTilesetTextures(i, 1234);
+    const fogLum = lumOf(set.fog);
+    for (let v = 0; v < 4; v++) {
+      const s = jointStats(set.wall[v].indices);
+      // Under three bed joints in a tile is not coursed masonry — the grotto's walls are natural
+      // slate with warped bedding planes and deliberately have none. Nothing to assert about a
+      // bond that does not exist, and forcing one on it would be the wrong art.
+      if (s.beds < 3) continue;
+      masonry++;
+      assert.ok(
+        s.band <= 3,
+        `${def.id}.wall[${v}]: the dark band between two courses is ${s.band} texels of 16 (${((s.band / 16) * 100) | 0} %) — the reference's masonry is 10-13 %`,
+      );
+      assert.ok(
+        s.bedLum >= fogLum * 1.6,
+        `${def.id}.wall[${v}]: the bed joint sits at L${s.bedLum.toFixed(0)}, only ${(s.bedLum / fogLum).toFixed(2)}x the fog colour (L${fogLum.toFixed(0)}) — the joints will crush to fog before the faces do`,
+      );
+    }
+  }
+  // The gate must actually be looking at something: if a refactor stopped the detector finding
+  // bonds, every assertion above would vacuously pass.
+  assert.ok(masonry >= 20, `only ${masonry} coursed wall variants were measured across ${TILESETS.length} tilesets`);
+});
+
 // ─── Seams ─────────────────────────────────────────────────────────────────────────────────────
 //
 // The raycaster ties texels to world position — no per-tile offset, mirror or flip — and picks a

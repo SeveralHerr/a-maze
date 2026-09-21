@@ -13,7 +13,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createInitialState, reducer } from './game.js';
-import { COMBAT, combatParams, enemyStats, levelParams } from './balance.js';
+import { COMBAT, FUEL, combatParams, enemyStats, levelParams } from './balance.js';
 import { ENEMY_KINDS, ST_DEAD, ST_WIND } from './combat.js';
 import { buildLevel } from '../maze/level.js';
 
@@ -528,6 +528,42 @@ test('impact: the freeze stops the world but not the torch or the shake', () => 
   // It ends on its own.
   tick(s, 30);
   assert.equal(s.sim.hitStop, 0, 'the freeze expires');
+});
+
+test('impact: the run can still END during a freeze — the torch dying is not deferred', () => {
+  // The hitstop branch drained the torch and clamped it at zero, but the fuel-out, Ember and death
+  // tests all lived BELOW its early return, so a torch that died inside a two- or three-frame
+  // freeze did not end the run until the next unfrozen step. `settleFuel`/`endRunIfSpent` are
+  // shared by both paths now, so one step is one step whichever path it took.
+  const s = run('combat', 1);
+  const e = faceFirstEnemy(s, 0.95);
+  e.hpMax = 900;
+  e.hp = 900;
+  assert.ok(swingUntilHit(s));
+  assert.ok(s.sim.hitStop > 0, 'the world is frozen');
+  // Just enough torch that this step, and only this step, empties it.
+  s.run.fuel = 0.001;
+  tick(s, 1);
+  assert.equal(s.run.fuel, 0, 'the torch went out during the freeze');
+  assert.equal(s.phase, 'gameOver', 'and the run ended on that frame, not the next unfrozen one');
+});
+
+test('impact: the low-fuel alarm still fires during a freeze', () => {
+  // The other half of the same early return: `lowFuel` is a ONE-SHOT, so a crossing that happened
+  // during a freeze was not announced late — it was never announced at all, because the tank was
+  // already below the threshold by the time the unfrozen path looked.
+  const s = run('combat', 1);
+  const e = faceFirstEnemy(s, 0.95);
+  e.hpMax = 900;
+  e.hp = 900;
+  assert.ok(swingUntilHit(s));
+  assert.ok(s.sim.hitStop > 0);
+  assert.ok(s.sim.lowFuelArmed, 'the alarm is armed');
+  // A hair above the threshold, so this frozen step is the one that crosses it.
+  s.run.fuel = s.run.fuelMax * FUEL.LOW_FRACTION + 0.001;
+  tick(s, 1);
+  assert.equal(s.sim.lowFuelArmed, false, 'the one-shot fired');
+  assert.equal(events(s, 'lowFuel').length, 1, 'and the cue was emitted on the frozen frame');
 });
 
 test('impact: a kill freezes longer than a hit, and being hit longest of all', () => {

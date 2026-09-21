@@ -12,6 +12,7 @@ import { cellsForLevel, createMenus, hitTest, menuStep, sliderValueAt, touchHint
 import { resetMapMode, setMapMode } from './map.js';
 import { setLayoutProbe } from './font.js';
 import { CONTROL_HINTS } from '../input/bindings.js';
+import { clearErrors, errors } from '../core/log.js';
 
 // ─── Pure helpers ────────────────────────────────────────────────────────────────────────────
 
@@ -806,6 +807,52 @@ test('title rows: the gap between two labels belongs to the nearer of them', () 
   assert.equal(clickAt(Math.floor(mid) - 1), 'options', 'just above the midpoint is still Options');
   assert.equal(clickAt(Math.ceil(mid) + 1), 'controls', 'just below it is Controls');
   assert.equal(clickAt(lower.y - 1), 'controls', 'a pixel over the "Controls" ink is Controls');
+});
+
+test('options: a throwing choice row is reported ONCE, not sixty times a second', () => {
+  // `drawOptions` runs once per frame while the screen is open, and `log.error` allocates a rest
+  // array on every call (and writes a console line under ?debug=1). A malformed settings object
+  // used to cost 60 allocations and 60 log lines a second in the one file with a 256 B/frame
+  // allocation budget. The report is latched; the ring buffer's own run-length collapsing is not
+  // the same thing, because the allocation happens before it.
+  resetMapMode();
+  const h = optionsHarness(1280, 720, 1);
+  assert.equal(h.menus.screen(), 'options');
+  clearErrors();
+  // The Map row's `read` is `readMapMode(state.settings)`, so a throwing `mapMode` accessor is
+  // exactly the malformed-settings case.
+  Object.defineProperty(h.state.settings, 'mapMode', {
+    get() {
+      throw new Error('settings are corrupt');
+    },
+    configurable: true,
+  });
+  for (let i = 0; i < 60; i++) {
+    h.state.time += 1 / 60;
+    h.menus.render(h.state);
+  }
+  const reports = errors.filter((e) => e.message.includes('choice read failed'));
+  assert.equal(reports.length, 1, `one entry, got ${reports.length}`);
+  assert.equal(reports[0].count, 1, `reported once over 60 frames, not ${reports[0].count} times`);
+
+  // …and leaving the screen re-arms it, so the next visit reports afresh rather than going silent
+  // for the rest of the session.
+  h.menus.handleInput(press('back'), h.state);
+  h.menus.render(h.state);
+  assert.equal(h.menus.screen(), 'title', 'left the options screen');
+  clearErrors();
+  // The title remembers which row opened Options, so one confirm walks back in.
+  h.menus.handleInput(press('confirm'), h.state);
+  for (let i = 0; i < 10; i++) {
+    h.state.time += 1 / 60;
+    h.menus.render(h.state);
+  }
+  assert.equal(h.menus.screen(), 'options', 're-entered Options');
+  const again = errors.filter((e) => e.message.includes('choice read failed'));
+  assert.equal(again.length, 1, 'the new visit reports once');
+  assert.equal(again[0].count, 1);
+  delete (/** @type {any} */ (h.state.settings).mapMode);
+  clearErrors();
 });
 
 test('options: clicking a word of the Map row writes THAT value, not the next one', () => {

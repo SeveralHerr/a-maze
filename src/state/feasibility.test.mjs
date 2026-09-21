@@ -529,12 +529,19 @@ test('tension: the torch runs measurably lower deep in the curve, and every walk
   /**
    * @param {number[]} levels
    * @param {number} wander
-   * @returns {{avgMin:number, cues:number}}
+   * @returns {{avgMin:number, cues:number, worst:number, kindest:number, runs:number, cued:number}}
    */
   function band(levels, wander) {
     let sum = 0;
     let cues = 0;
     let runs = 0;
+    // `avgMin` alone cannot answer "would a threshold of X fire here?" — that is a question about
+    // the *tails*. `worst`/`kindest` bracket the band's per-run minima and `cued` counts the runs
+    // that saw the alarm at all, which is what makes `FUEL.LOW_FRACTION` a measured number rather
+    // than a guess (see the alarm-reachability test below).
+    let worst = Infinity;
+    let kindest = -Infinity;
+    let cued = 0;
     for (const level of levels) {
       for (let k = 0; k < SEEDS_PER_LEVEL; k++) {
         const seed = 7_919 * (level + 3) + 104_729 * k;
@@ -545,10 +552,13 @@ test('tension: the torch runs measurably lower deep in the curve, and every walk
         );
         sum += r.minFraction;
         cues += r.lowFuelCues;
+        if (r.minFraction < worst) worst = r.minFraction;
+        if (r.minFraction > kindest) kindest = r.minFraction;
+        if (r.lowFuelCues > 0) cued++;
         runs++;
       }
     }
-    return { avgMin: sum / runs, cues };
+    return { avgMin: sum / runs, cues, worst, kindest, runs, cued };
   }
   // Level 1 is the lean first floor (unlocks wave, `LEVEL.FIRST_*`): deliberately tight, so it is
   // held to "every walk wins" only, and the generous band the depth trend is measured from is the
@@ -566,6 +576,14 @@ test('tension: the torch runs measurably lower deep in the curve, and every walk
       `L${DEEP.join('/')} ${deep2.avgMin.toFixed(3)} (${deep2.cues} lowFuel cues)  ·  ` +
       `path only: ${early1.avgMin.toFixed(3)} → ${deep1.avgMin.toFixed(3)} (${deep1.cues} cues)`,
   );
+  console.log(
+    `  spread (worst…kindest per run, cued runs / runs): ` +
+      `early2 ${early2.worst.toFixed(3)}…${early2.kindest.toFixed(3)} ${early2.cued}/${early2.runs} · ` +
+      `deep2 ${deep2.worst.toFixed(3)}…${deep2.kindest.toFixed(3)} ${deep2.cued}/${deep2.runs} · ` +
+      `early1 ${early1.worst.toFixed(3)}…${early1.kindest.toFixed(3)} ${early1.cued}/${early1.runs} · ` +
+      `deep1 ${deep1.worst.toFixed(3)}…${deep1.kindest.toFixed(3)} ${deep1.cued}/${deep1.runs}  ` +
+      `(threshold ${FUEL.LOW_FRACTION})`,
+  );
   assert.ok(
     // 0.08 rather than 0.12 since the band moved from levels 1–2 to 2–3 (the old 16×16 level 1 was
     // the most generous level in the game; measured at the same seeds: 0.705 → 0.609). The path-only
@@ -578,10 +596,23 @@ test('tension: the torch runs measurably lower deep in the curve, and every walk
     `a direct player's lowest tank must fall with depth: ${early1.avgMin.toFixed(3)} → ${deep1.avgMin.toFixed(3)}`,
   );
   assert.equal(early2.cues + early1.cues, 0, 'the early levels are generous: no low-fuel alarm');
-  // No longer asserted: "the deep levels reach the low-fuel alarm at least sometimes". Topping off
-  // from any flask (`FUEL.OIL_MIN_ROOM`, a playtest request) lifted the deep band's lowest tank from
-  // ~0.47 to ~0.55 and the alarm stopped firing in these runs; the easier curve was accepted. The
-  // depth trend above is still enforced.
+  // RESTORED (state gauntlet round 2). This assertion was deleted rather than the economy fixed:
+  // topping off from any flask (`FUEL.OIL_MIN_ROOM`, a playtest request) lifted the deep band's
+  // lowest tank and the alarm stopped firing, so the heartbeat, the red vignette, the HUD LOW chip
+  // and the torch-radius collapse became content nobody saw across a whole descent — and nothing
+  // was left to say so. Deleting the guard is what made it silent, so the guard comes back.
+  //
+  // It is deliberately stated as "how many RUNS saw it", not "how many cues fired": a cue count can
+  // be inflated by one run flickering, while a run count is the player-facing question — on how many
+  // deep floors does the alarm actually happen. Measured at `FUEL.LOW_FRACTION` 0.35: 2/15 wandering
+  // and 4/15 path-only runs, so 4 is comfortably inside the measurement and still catches a drift
+  // back to a curve where the alarm is unreachable (at 0.25 this is 0/30 and goes red).
+  assert.ok(
+    deep2.cued + deep1.cued >= 4,
+    'the deep levels must reach the low-fuel alarm: ' +
+      `${deep2.cued}/${deep2.runs} wandering and ${deep1.cued}/${deep1.runs} path-only runs cued ` +
+      `at FUEL.LOW_FRACTION ${FUEL.LOW_FRACTION} (deep minima ${deep2.worst.toFixed(3)}…${deep2.kindest.toFixed(3)})`,
+  );
 });
 
 test('tension: the curve is in order — each band of the descent is tighter than the one before', () => {

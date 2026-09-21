@@ -1007,13 +1007,17 @@ function boot() {
    * frame so a human can still drive the page while a tool is steering it.
    * @type {InputFrame}
    */
-  const injected = { moveX: 0, moveY: 0, turn: 0, lookDX: 0, pressed: new Set() };
+  const injected = { moveX: 0, moveY: 0, turn: 0, lookDX: 0, attackHeld: false, pressed: new Set() };
   /** The merged frame handed to the reducer in headless mode (reused, never reallocated). */
   const mergedFrame = /** @type {InputFrame} */ ({
     moveX: 0,
     moveY: 0,
     turn: 0,
     lookDX: 0,
+    // Declared here AND in `injected` so the merged frame's SHAPE matches the real device frame
+    // (src/input builds `attackHeld` at construction for the same reason). A frame that grows a
+    // field only in headless mode is a polymorphic object on the hottest path in the game.
+    attackHeld: false,
     pressed: new Set(),
   });
 
@@ -1028,6 +1032,10 @@ function boot() {
     mergedFrame.moveY = clamp(real.moveY + injected.moveY, -1, 1);
     mergedFrame.turn = clamp(real.turn + injected.turn, -1, 1);
     mergedFrame.lookDX = real.lookDX + injected.lookDX;
+    // The sword is a HOLD, not an edge (§4.11): `pressed` can only ever carry the press, and
+    // `stepSword` needs "still down" to swing again. So this persists like the axes below — a tool
+    // sets it once and keeps swinging — rather than being consumed like `lookDX`/`pressed`.
+    mergedFrame.attackHeld = real.attackHeld === true || injected.attackHeld === true;
     const set = mergedFrame.pressed;
     set.clear();
     for (const a of real.pressed) set.add(a);
@@ -1594,8 +1602,9 @@ function boot() {
       errors,
       input: {
         /**
-         * Merge a partial frame into the injected input. Axes persist until changed; `lookDX` and
-         * `pressed` are consumed by the next step, exactly like a real device's edges.
+         * Merge a partial frame into the injected input. Axes and `attackHeld` persist until
+         * changed (they are states, not edges); `lookDX` and `pressed` are consumed by the next
+         * step, exactly like a real device's edges.
          * @param {Partial<InputFrame>|null} partial
          */
         inject(partial) {
@@ -1606,6 +1615,7 @@ function boot() {
           if (typeof partial.lookDX === 'number' && Number.isFinite(partial.lookDX)) {
             injected.lookDX += partial.lookDX;
           }
+          if (typeof partial.attackHeld === 'boolean') injected.attackHeld = partial.attackHeld;
 
           const pressed = /** @type {any} */ (partial).pressed;
           if (pressed) {
@@ -1619,6 +1629,7 @@ function boot() {
           injected.moveY = 0;
           injected.turn = 0;
           injected.lookDX = 0;
+          injected.attackHeld = false;
           injected.pressed.clear();
         },
       },

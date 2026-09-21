@@ -215,12 +215,17 @@
  * @property {number} kt             seconds of knockback left
  * @property {number} damage         damage one of its hits does on this level
  * @property {boolean} awake         the player has been noticed
+ * @property {number} poise          seconds of stagger immunity left (`COMBAT.STAGGER_IMMUNE` after
+ *   a stagger, then counted down): at 0 the next blow interrupts it, above 0 the blow still lands
+ *   but does not — which is what stops a rhythm-swinger locking a creature down for ever
  */
 
 /**
  * The player's sword (§4.11). `st`: 0 idle · 1 windUp · 2 strike · 3 recover; `hits` is how many
- * enemies the open swing has already touched, so a strike window resolves exactly once.
- * @typedef {{st:0|1|2|3, t:number, hits:number}} AttackState
+ * enemies the open swing has already touched, so a strike window resolves exactly once. `buffer`
+ * is the seconds left on a press remembered while the sword was busy (`COMBAT.ATTACK_BUFFER`); it
+ * ages only while the sword is idle, so a press lands whatever moment of the recovery it arrived in.
+ * @typedef {{st:0|1|2|3, t:number, hits:number, buffer:number}} AttackState
  */
 
 /**
@@ -312,7 +317,8 @@
  *   | {type:'swing', hit:boolean}
  *   | {type:'enemyHit', kind:EnemyKind, x:number, y:number, damage:number, killed:boolean}
  *   | {type:'playerHit', kind:EnemyKind, damage:number, x:number, y:number}
- *   | {type:'enemyWake', kind:EnemyKind, x:number, y:number}} GameEvent
+ *   | {type:'enemyWake', kind:EnemyKind, x:number, y:number}
+ *   | {type:'enemyWind', kind:EnemyKind, x:number, y:number}} GameEvent
  */
 
 // ─── Cross-seam shapes mirrored from §4.2 / §4.5 ─────────────────────────────────────────────
@@ -345,7 +351,7 @@
  * @property {boolean} portalOpen
  * @property {boolean} reducedMotion
  * @property {ChalkMark[]} [marks]   chalk marks on the level (§4.9); identity + length drive the rebuild
- * @property {number} [flame]         × the player torch radius (Wide Flame, default 1)
+ * @property {number} [flame]         multiplies the player torch radius (Wide Flame, default 1)
  * @property {number} [oilSense]      flasks within this many tiles draw through walls (default 0)
  * @property {number} [whisper]       dead-end branch depth to darken (default 0 = off)
  * @property {Enemy[]} [enemies]      live enemies to billboard (New Descent, §4.11; empty otherwise)

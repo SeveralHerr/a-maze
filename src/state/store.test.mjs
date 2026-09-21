@@ -222,3 +222,64 @@ test('store + game reducer: the real wiring survives a scripted session', () => 
   assert.deepEqual(phases, ['loading', 'playing', 'levelComplete']);
   assert.equal(store.getState().phase, 'levelComplete');
 });
+
+test('unsubscribe removes the registration it was returned for, not the first match', () => {
+  // `unsubscribe` used to resolve its slot with `listeners.indexOf(fn)`, so registering the same
+  // function twice made each handle tombstone whichever registration came first. The net count
+  // happened to come out right for identical functions, but the handle no longer identified the
+  // registration it belonged to — and the scan was O(n). Registrations carry their own slot now.
+  const store = createStore({ n: 0 }, (s) => {
+    s.n++;
+  });
+  let calls = 0;
+  const fn = () => {
+    calls++;
+  };
+  const offA = store.subscribe(fn);
+  const offB = store.subscribe(fn);
+
+  store.dispatch({ type: 'go' });
+  assert.equal(calls, 2, 'both registrations run');
+
+  calls = 0;
+  offA();
+  store.dispatch({ type: 'go' });
+  assert.equal(calls, 1, 'exactly one registration survives');
+
+  calls = 0;
+  offA(); // idempotent, and must not take the other one with it
+  store.dispatch({ type: 'go' });
+  assert.equal(calls, 1, 'a second call to the same handle is a no-op');
+
+  calls = 0;
+  offB();
+  store.dispatch({ type: 'go' });
+  assert.equal(calls, 0, 'and the second handle removes the second registration');
+});
+
+test('unsubscribe stays correct across the compaction that runs between dispatches', () => {
+  // Compaction moves surviving registrations down, so a slot captured at subscribe time is stale
+  // afterwards. `compact` rewrites each record's slot as it moves it; this is the test that says so.
+  const store = createStore({ n: 0 }, (s) => {
+    s.n++;
+  });
+  /** @type {string[]} */
+  const seen = [];
+  const offA = store.subscribe(() => seen.push('a'));
+  const offB = store.subscribe(() => seen.push('b'));
+  const offC = store.subscribe(() => seen.push('c'));
+
+  offA(); // tombstones slot 0 and compacts, shifting b and c down
+  store.dispatch({ type: 'go' });
+  assert.deepEqual(seen, ['b', 'c']);
+
+  seen.length = 0;
+  offC(); // a stale slot would have removed 'b' (or nothing) instead
+  store.dispatch({ type: 'go' });
+  assert.deepEqual(seen, ['b'], 'the handle still names its own registration after compaction');
+
+  seen.length = 0;
+  offB();
+  store.dispatch({ type: 'go' });
+  assert.deepEqual(seen, []);
+});

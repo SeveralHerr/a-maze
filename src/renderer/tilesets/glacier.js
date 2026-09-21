@@ -26,7 +26,19 @@
 
 import { createRng } from '../../core/rng.js';
 import { RAMPS, ramp } from '../palette.js';
-import { SIZE, MASK, AREA, put, rampPickChunky, rampPickFlat, h01, vnoise, fbmChunky } from '../textures.js';
+import {
+  AREA,
+  bedToneT,
+  faceFloorT,
+  fbmChunky,
+  h01,
+  MASK,
+  put,
+  rampPickChunky,
+  rampPickFlat,
+  SIZE,
+  vnoise,
+} from '../textures.js';
 
 /** @typedef {import('../../core/rng.js').Rng} Rng */
 
@@ -121,7 +133,15 @@ function voronoi(x, y, cells, seed) {
 const COURSE_PHASE = 8;
 const COURSE_H = 16;
 const COURSE_COUNT = 4;
-const MORTAR = 3;
+/**
+ * Bed/head joint width in texels.
+ *
+ * TWO of a 16-texel course (12.5 %), matching the reference plate's masonry and the Old Keep's
+ * `BED`. At three, plus the two shadow rows this painter used to floor onto the bed's own tones,
+ * the contiguous dark band between two faces reached five texels of sixteen (31 %) and the wall
+ * read as light tiles floating on a black mesh rather than as coursed stone.
+ */
+const MORTAR = 2;
 const FACE_H = COURSE_H - MORTAR;
 
 /** @typedef {{x:number, y:number, w:number, edge:boolean}} Block */
@@ -227,9 +247,13 @@ function paintRockBlock(buf, b, seed, rng, lift) {
       if (x - px + (y - fh / 2) * ax > 0) t += planeD;
       if (y === 0 || x === 0) t += 0.26 * bevel;
       else if (y === 1 || x === 1) t += 0.1 * bevel;
-      if (y >= fh - 2 || x >= fw - 2) t -= 0.17;
-      if (y === fh - 1 || x === fw - 1) t -= 0.12;
-      put(buf, gx, gy, rampPickFlat(ROCK, t));
+      // ONE shadow row, and a floor above the joint grid (`faceFloorT`). Two rows at -0.17 then
+      // -0.29, with nothing stopping a dark block's face reaching the bed's own tones, made the
+      // contiguous dark band between two courses five texels of sixteen: the wall read as light
+      // tiles floating on a black mesh rather than as coursed stone. See `textures.js`.
+      if (y === fh - 1 || x === fw - 1) t -= 0.11;
+      const lo = faceFloorT(ROCK);
+      put(buf, gx, gy, rampPickFlat(ROCK, t < lo ? lo : t));
     }
   }
   // Weathering patches, one whole step off.
@@ -265,7 +289,10 @@ function paintRockBlock(buf, b, seed, rng, lift) {
 function paintMortar(buf, seed) {
   for (let y = 0; y < SIZE; y++) {
     for (let x = 0; x < SIZE; x++) {
-      buf[(y << 6) | x] = rampPickChunky(ROCK, 0.02 + fbmChunky(x, y, seed ^ 0x51a7) * 0.26, x, y);
+      // Steps 1-2 of the ramp, undithered: at the bottom two steps a joint is only a handful of
+      // luminance units above the fog colour, so it crushed into the fog several tiles before the
+      // faces did and the corridor became light patches on black. See `bedToneT`.
+      buf[(y << 6) | x] = rampPickFlat(ROCK, bedToneT(ROCK, fbmChunky(x, y, seed ^ 0x51a7)));
     }
   }
 }
