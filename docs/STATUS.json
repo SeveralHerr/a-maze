@@ -1,8 +1,8 @@
 {
-  "updated": "2026-09-18T04:10:53.819Z",
-  "iteration": 28,
+  "updated": "2026-09-21T20:38:50.063Z",
+  "iteration": 29,
   "passThreshold": 8.5,
-  "wave": "thumb-deck",
+  "wave": "gauntlet",
   "waves": {
     "0-scaffold": {
       "status": "done",
@@ -538,11 +538,12 @@
     },
     "gauntlet": {
       "status": "failing",
-      "rounds": 1
+      "rounds": 2,
+      "notes": "Round 2: renderer 8.3 FAIL, ui 7.8 FAIL, state 8.8, maze 9, input 8.7, audio 8.2 FAIL, core 8.5. Pass bar 8.5 and no high/blocker findings."
     },
     "stress": {
       "status": "done",
-      "summary": "FINAL STRESS GATE: PASS (17/17 gates), no defect found and src/ unmodified (logs/stress-gate.json). tools/stress.mjs full green (2000x2000 braid 0.6 + 1M shortcuts 15.5 s, 3.89 us/cell, 147 MB RSS; gameplay cap 128x128 buildLevel 31.95 ms avg / 67.6 ms max; leak loops +0.1 MB). 35 extreme cases, 0 failures, 13 clean RangeErrors on over-limit input, no data-driven recursion. Headless Chrome: worker builds never block a frame (max rAF gap 5.1 ms in game at the cap), 60 s cap soak 0 dropped frames / render 0.90 ms / heap +0.35 MB, listeners flat over 5 run cycles, zero console/page/request errors. fps 120 locked frame-limited (p99 8.6 ms), 667 fps unlimited. 4x throttle: 100 fps median, p99 34.1 ms, 0 discarded sim steps. Caveat: the browser phase ran concurrently with the UI builders' edits and should be re-run once this wave settles."
+      "summary": "FINAL STRESS GATE: PASS — no src/ file modified, no real defect found (logs/stress-gate.json). Node extremes 52/52 (4096x4096 = 16.8M cells generate+validate clean, 0.41-0.76 us/cell flat from 1M to 16.8M cells, 390 MB peak RSS, heap delta 0; 18 hostile inputs all clean RangeError <0.15 ms). Zero direct or mutual recursion across 10 files, analyser self-tested red on a fixture. Worker generation never blocks a frame (cap level max rAF gap 9.4 ms; forced-sync negative control 379.8 ms proves the gate goes red). 60 s cap soak on 128x128 / 756 items / 1298 torches: 220.2 fps, frame p99 6.6 ms, 0 dropped, 0 skipped, heap +0.32 MB after forced GC. Listeners flat 24->24 / 13->13 over 5 run cycles with a 24->31->24 negative control. npm test 904 tests in 50 files, npm audit clean. 4x-throttled fps 26-32 is hardware, not regression: an A/B worktree control at 7c400ab measured 25.4 fps against HEAD 32.3 fps on the same machine minutes apart."
     },
     "5-massive-mazes": {
       "status": "done",
@@ -680,119 +681,119 @@
   },
   "modules": {
     "maze": {
-      "score": 8.7,
+      "score": 9,
       "pass": true,
       "lastScoredRound": 1,
       "errors": 0,
-      "note": "Gauntlet pass; no blocker/high issues.",
-      "verdict": "Solvability independently re-proven over 6414 mazes; three medium contract/guarantee findings."
+      "note": "Gauntlet pass (round 1); no blocker/high issues.",
+      "verdict": "PASS at 9.0. The headline guarantee was independently verified rather than taken on the gate's word: an independent checker flood-filled 21,353 mazes (9,575 braid-0) across 27 shapes including 1x1, 1x300, 300x1, 101x103 and 1x4096 and found zero disagreements with validator.js on all seven reported fields, zero unreachable floor tiles, zero border or pillar holes, and the perfect-maze theorem holding exactly at every braid-0 shape. Determinism byte-for-byte, exit-is-BFS-farthest, 11 malformed inputs survived without throwing, no recursion anywhere. Performance linear and measured: 0.21 us/cell at 2000x2000, 31.8 ms buildLevel at the gameplay cap, +0.1 MB over the leak loops. 94 module tests green, all testing theorems rather than lines. Not a 9.5 because of three latent gaps: resolveGap floors the refuel-chain gap at 1 when 4 is the structural minimum; the map-scroll affordability bound is printed by validate-mazes.mjs and never asserted (out of band on 12 of 30 levels while the run still says 0 failures); and `// @ts-check` sits on every file with no tsconfig or typecheck step. Route-to-straight-line ratio also collapses from 5.49x to ~1.5x by the cap, with levels 16-30 parametrically identical and braidRouteKeep unused by the shipped curve."
     },
     "core": {
-      "score": 7.5,
-      "pass": false,
+      "score": 8.5,
+      "pass": true,
       "lastScoredRound": 1,
       "errors": 0,
-      "note": "3 blocker/high issue(s); 7.5 < 8.5",
-      "verdict": "Strong shell; 233 ms stall starting New Descent and verify.mjs never enters the new mode."
+      "note": "Gauntlet pass (round 1); no blocker/high issues.",
+      "verdict": "PASS at exactly the bar - 8.5. Nothing in this module is broken, and loop.js and rng.js are the best code in the repository: the fixed-timestep loop discards stalls instead of queueing them, defends the hidden-tab pause three separate ways because itch.io's iframe drops the event, and computes a p99 in one allocation-free linear pass. Verified rather than read: stats() returns the same object identity, the sim clock stops dead while backgrounded (0.000 s over 1.5 s hidden) and resumes at 1.000 s/s, ?fatal=1 paints a legible full-bleed panel, a synthetic pagehide stops the loop and saves the run with no errors, and six back-to-back newGame dispatches cannot strand the loading screen. 662.8 fps wall at 1280x720, render 1.110 ms, p99 2.0 ms, 0 dropped, heap +0.12 MB; under 4x throttle 114.1 fps with 0 skipped steps. Zero console errors, warnings, page errors and failed requests on all four loads; npm audit clean; no innerHTML/eval in the shell. Held off 9 by four mediums clustered in the composition root: installGlobalErrorCapture's uninstall is discarded, scheduleLayout's rAF can fire layout() into disposed subsystems, `// @ts-check` is unenforced (and has already drifted three errors in weaponState), and 1712 lines inside one boot() closure leaves weaponView, the fit arithmetic and seedForLevel with no node:test coverage."
     },
     "audio": {
-      "score": 5.5,
-      "pass": false,
-      "lastScoredRound": 1,
-      "errors": 0,
-      "note": "3 blocker/high issue(s); 5.5 < 8.5",
-      "verdict": "Classic audio best-in-repo; swing/enemyHit/playerHit are unhandled and derived.threat is never read."
-    },
-    "input": {
-      "score": 7,
-      "pass": false,
-      "lastScoredRound": 1,
-      "errors": 0,
-      "note": "3 blocker/high issue(s); 7 < 8.5",
-      "verdict": "Locomotion inputs excellent; attack is edge-only everywhere, click needs pointer lock, ATTACK button at top of phone screen."
-    },
-    "state": {
-      "score": 6.5,
-      "pass": false,
-      "lastScoredRound": 1,
-      "errors": 0,
-      "note": "3 blocker/high issue(s); 6.5 < 8.5",
-      "verdict": "Classic sim excellent; combat is perma-stunlockable, enemies slower than the player, separate() pushes bodies into walls."
-    },
-    "renderer": {
-      "score": 8,
-      "pass": false,
-      "lastScoredRound": 1,
-      "errors": 0,
-      "note": "1 blocker/high issue(s); 8 < 8.5",
-      "verdict": "Handsome, fast, rigorously engineered - one step short of the reference. Blocks on point-blank walls turning the frame into featureless grey mush at the 0.22-tile collision radius; mortar keyline contrast 1.7x too strong; carried torch reads cool, not warm."
-    },
-    "ui": {
       "score": 8.2,
       "pass": false,
-      "lastScoredRound": 1,
+      "lastScoredRound": 2,
       "errors": 0,
       "note": "1 blocker/high issue(s); 8.2 < 8.5",
-      "verdict": "Premium craft; fails on information correctness. In New Descent on a phone the Controls screen lists an AUTO button touch-overlay hides and never mentions ATTACK; stale keyboard fallback table, Hud typedef missing three members, two ARCHITECTURE.md S4.11 contradictions."
+      "verdict": "Premium-tier synthesis engineering with one real gameplay-audio miss. Measured, not assumed: a 30 s live combat soak with node accounting shows 1108 created / 1070 disconnected, outstanding ending below the post-unlock count, heap 13.1 -> 11.6 MB, voices peaking 9 of 24, 0 stolen, 0 dropped, 0 failures, zero console/page errors. A destination tap over 25 s at full volume peaked 0.578 with zero samples over 1.0. Hidden-tab suspend/resume verified live; with AudioContext deleted the page plays silently with state 'absent' and no errors. 80 tests pass, tsc clean, coverage 94-100%. The synthesis is the best in the repo: a generated stereo IR rather than a delay line, an exact 3:2 drone with the portal an octave above, a phrase engine obeying real melodic rules. What keeps it under 8.5 is one HIGH: events.js:153 discards gameOver.cause, so a player slain by a creature hears the torch being snuffed out - the exact defect sim.js:1237 documents as the one field that must differ and that menus.js already fixed, invisible to the type-level gate because it enumerates event types and never payload fields. Three mediums behind it: the tanh curve's permanent -3.2 dBFS ceiling, 111 ms of main thread burned in unlock() with no gate bounding it, and createDynamicsCompressor unguarded."
+    },
+    "input": {
+      "score": 8.7,
+      "pass": true,
+      "lastScoredRound": 2,
+      "errors": 0,
+      "note": "Gauntlet pass (round 2); no blocker/high issues.",
+      "verdict": "PASS at 8.7 - premium indie release quality, with a real accessibility gap and a dead contracted export holding it back from 9. Driven for real in headless Chrome across six runs: keyboard, pointer lock (engage, Escape -> paused, Enter -> re-lock), free mouse look matching MOUSE_RAD_PER_PX, a fake standard gamepad (deadzones, sticks, d-pad, RT hold, Start/A), a fake NON-standard pad with axis 2 resting at -1 (0.0000 rad of spin - the guard works), and an emulated iPhone 13 (virtual stick, drag-look exact to 4 dp, held ATTACK, zero look leakage, blur clearing the stick). Zero console/page errors in every run. Latency is one to two frames (median 11.8 ms) and the poll path is allocation-free in fact as well as comment. What keeps it off 9: the touch deck's careful ARIA is dead because index.html:51 hides #touch from the accessibility tree and the module's own test cannot see that; `wantsPointer` is contracted as the hook for a CLICK TO LOOK prompt that nothing consumes; and input.js at 1439 lines is 3x the project's length gate."
+    },
+    "state": {
+      "score": 8.8,
+      "pass": true,
+      "lastScoredRound": 2,
+      "errors": 0,
+      "note": "Gauntlet pass (round 2); no blocker/high issues.",
+      "verdict": "PASS at 8.8/10 - premium indie release quality, adversarially verified rather than taken on trust. 302,400 collision fuzz cases plus 20,000 integrated corner steps produced zero NaN, zero escapes and zero wall penetration; step cost is flat at 0.41-0.43 us from a 21x21 level with 9 items to a 257x257 level with 756 (the massive-maze invariant, measured); 100k ticks retain 0.038 B/tick and a 10-minute cap soak moves the heap -0.004 MB; determinism is bit-exact for gameplay and the attract camera; 13 hostile persist payloads and 12 malformed dispatches throw nothing; a continueRun JSON round trip restores position, fuel, explored bitmap and score identically. Pacing is answered with numbers: L1 bottoms out at 74.6% of tank, L10 at 38.0% (worst 8.4%), L12 at 27.5%, alarm firing from L9. Turn feel is Doom-class. Typecheck clean, 222/222 in-module tests, import table honoured. Held off 9.0 by two mediums - derived.lowFuel lying on the title screen after any quit, and sanitizeBest leaving best.level uncapped at MAX_SAFE_INTEGER - plus the file-length gate (sim.js at 1,070 code lines, six of eight files over 500)."
+    },
+    "renderer": {
+      "score": 8.3,
+      "pass": false,
+      "lastScoredRound": 2,
+      "errors": 0,
+      "note": "2 blocker/high issue(s); 8.3 < 8.5",
+      "verdict": "Handsome, fast and rigorously engineered - and two of the lead's three suspicions do not survive contact with the current build. Block geometry is right (faces 18-22 x 14 texels = 1.3-1.6:1 against the reference's ~1.4:1, bed joints 12.5% of the course, face/joint contrast 2.08x against the reference's 2.23-2.36x) and the corridor is exactly square (33 x 32 px at d=7.5); the 'tall flat blue-grey panels' the lead saw are in logs/shot-integ-play.png, a pre-gauntlet artefact. Wall torches do spawn and are visible - 6 of 16 sampled autopilot frames carried a firelight source. Zero console/page errors across four browser harness runs, tsc clean, no per-frame allocations (20.8 KB over 400 frames), no listeners or timers, 21.3 ms world p99 at a 4x throttle against a 33 ms gate. What keeps it off 8.5 is the other 60% of play frames and the worst one: a sconce-free corridor is tonally inert (0-6% warm pixels, max r-b 54 in pose 5, near floor lum 25/r-b -5 against the reference's 35/+8), and at the 0.22-tile collision radius the wall is still six flat rectangles because the grain pass meant to fix it moves the shade by +/-1 level of 64, under the dither it rides on. That pass is also completely untested - deleting the branch leaves all 904 tests green - so the blocker the last round scored is unobserved rather than closed. Fix the near-field detail in ramp steps rather than colormap levels, gate it with a test proven red on purpose, widen the carried torch's warm reach from pa^2 to pa^1.4, and give the flame a silhouette that actually changes between frames; the rest of this module is already premium indie release quality."
+    },
+    "ui": {
+      "score": 7.8,
+      "pass": false,
+      "lastScoredRound": 2,
+      "errors": 0,
+      "note": "4 blocker/high issue(s); 7.8 < 8.5",
+      "verdict": "FAIL at 7.8 (PASS needs >= 8.5 and no high findings; there are four). Zero console, page or request errors attributable to the module across every run - preview harness at 1280x720 and 390x844, the real game driven by keyboard/mouse/touch, and a combat-mode run - and `npx tsc -p src/ui` plus all 50 test files are green. The craft is genuinely premium in places: the gold gothic wordmark holds up magnified 3x against docs/art-reference.png, the 128x128 labyrinth on a 390 px phone is a standout, the boon cards and the low-fuel alarm are release quality, and the layout-probe + allocation-budget machinery (with a proven-red control) is better instrumentation than most shipped web games have. What keeps it off 8.5 is four defects a player meets in a normal first session, all certified clean by the module's own gates: every descent past depth 1 fires a `+<total score>` pop because hud.reset() zeroes the pop baselines and main.js:900 calls it on every level transition; concurrent pops share one origin and one row and overprint at all five viewports, contradicting the comment at hud.js:935; the level-complete panel with a boon offer hangs 7 px off the bottom of a 960x540 surface (itch's embed size) and 2 px at 1366x768; and auditLayout cannot see that because its on-surface rule iterates text and art boxes only and never checks a panel. Fix the audit first and let it report the overflow, then the pops. With those and the banner-over-LIFE overprint closed, this module is comfortably an 8.5+."
     }
   },
   "metrics": {
-    "source": "logs/gauntlet.json (verify) + logs/fix-*.json (latest: fix-renderer) + logs/stress-gate.json",
+    "source": "logs/gauntlet.json (verify, tag \"gauntlet\") + logs/fix-*.json (latest: fix-state) + logs/stress-gate.json",
     "sizeCurve": "L1 16x16 cells / 33x33 tiles; +8 cells/side/level; cap 128x128 cells / 257x257 tiles / 16,384 cells at L15 (CAP_LEVEL derived from BASE_CELLS 16, GROWTH 8, MAX_CELLS 128). Braid 0 -> 0.6 over 17 levels, square-root shaped (0.54 at L15, 0.6 from L18); past the cap drain +2%/level to 1.35x and oil density thins 1/20 -> 1/30 cells.",
     "tankSeconds": "L1 110 s -> cap 150 s, independent of maze area",
     "fpsVsyncLimited": {
-      "fps": 119.9,
-      "frameMsP99": 8.6,
+      "fps": 120.2,
+      "frameMsP99": 8.5,
       "note": "compositor frame limiter enabled (realistic display cap)"
     },
     "fpsUnlimited": 611.1,
-    "renderMsAvgFull": 3.169,
-    "renderMsAvgWorld": 2.79,
-    "renderMsP99World": 4.3,
-    "stepMsAvg": 0.1429,
-    "heapGrowthMB20s": 0.01,
+    "renderMsAvgFull": 1.243,
+    "renderMsAvgWorld": 1.105,
+    "renderMsP99World": 2,
+    "stepMsAvg": 0.075,
+    "heapGrowthMB20s": 0.05,
     "capLevel": {
       "seconds": 60.01,
-      "frames": 15329,
-      "fuelRises": 10,
-      "rafFps": 255.4,
-      "loopFps": 253.8,
-      "stepMsAvg": 0.0929,
-      "frameMsP99": 7.9,
-      "renderMsAvg": 3.217,
-      "worldMsAvg": 2.803,
-      "worldMsP99": 4.4,
+      "frames": 29856,
+      "fuelRises": 5,
+      "rafFps": 497.5,
+      "loopFps": 501.9,
+      "stepMsAvg": 0.0357,
+      "frameMsP99": 2.7,
+      "renderMsAvg": 1.555,
+      "worldMsAvg": 1.321,
+      "worldMsP99": 2.2,
       "droppedFrames": 0,
       "skippedSteps": 0,
       "phase": "playing",
       "level": 15,
       "items": 756,
-      "itemsTaken": 10,
-      "fuel": 147.3,
+      "itemsTaken": 6,
+      "fuel": 89.2,
       "fuelMax": 150,
-      "levelRefuels": 10,
-      "refuels": 28,
-      "distance": 1120,
-      "mapped": 415,
-      "refuelsDuringSoak": 10,
-      "walkedDuringSoak": 151,
+      "levelRefuels": 5,
+      "refuels": 25,
+      "distance": 999,
+      "mapped": 181,
+      "refuelsDuringSoak": 5,
+      "walkedDuringSoak": 152,
       "heap": {
-        "beforeMB": 5.96,
-        "afterMB": 6.22,
-        "growthMB": 0.26
+        "beforeMB": 6.34,
+        "afterMB": 6.59,
+        "growthMB": 0.25
       }
     },
     "refuelsObserved": 36,
     "fuelSecondsRecovered": 348.19,
     "consoleErrors": 0,
     "consoleWarnings": 0,
-    "tests": "46/46 files",
+    "tests": "50/50 files, 904 tests",
     "mazesValidated": 117306,
     "campaignLevelsValidated": 750,
     "mazeFailures": 0,
-    "fps": 255.4,
-    "loadMs": 515,
-    "renderMsMaxWorld": 6.8,
+    "fps": 607.4,
+    "loadMs": 615,
+    "renderMsMaxWorld": 3.1,
     "droppedFrames": 0,
     "level1": {
       "done": true,
@@ -806,7 +807,7 @@
       "exitDist": 0.77,
       "x": 10.73,
       "y": 1.5,
-      "seconds": 41.94
+      "seconds": 41.25
     },
     "level2": {
       "done": true,
@@ -820,13 +821,13 @@
       "exitDist": 0.79,
       "x": 45.28,
       "y": 42.75,
-      "seconds": 233.899
+      "seconds": 228.448
     },
     "lowFuelEvents": 0,
     "mobile": {
       "phase": "playing",
-      "fps": 349.3,
-      "renderMsAvg": 2.4,
+      "fps": 577.8,
+      "renderMsAvg": 1.2,
       "viewBox": {
         "w": 390,
         "h": 293
@@ -840,46 +841,46 @@
     },
     "pageErrors": 0,
     "gameErrors": 0,
-    "verifyPass": false,
+    "verifyPass": true,
     "stateTests": 110,
-    "verifyTag": "fix-renderer",
-    "checkedAt": "2026-09-18T02:21:31.176Z",
+    "verifyTag": "gauntlet",
+    "checkedAt": "2026-09-21T19:23:38.654Z",
     "validate": "784 mazes, 0 failures (--quick)",
-    "stress": "pass (final gate, 17/17)",
-    "fpsUncapped": 258.2,
-    "frameMsP99": 7.9,
-    "renderMsAvg": 3.169,
+    "stress": "pass (final stress gate, all sections green)",
+    "fpsUncapped": 580.5,
+    "frameMsP99": 2.4,
+    "renderMsAvg": 1.243,
     "renderMsAvgUncapped": 1.357,
-    "heapGrowthMB": 0.01,
-    "largestGrid": "4096x4096 cells (generate + validate clean, 5.2 s, 379 MB peak RSS); gameplay cap 128x128 cells / 257x257 tiles",
+    "heapGrowthMB": 0.05,
+    "largestGrid": "4096x4096 cells (16.8M cells, generate + validate clean, 7.3 s + 8.7 s, 390 MB peak RSS); gameplay cap 128x128 cells / 257x257 tiles",
     "throttled": {
       "rate": 4,
-      "seconds": 10,
-      "frames": 465,
-      "rafFps": 46.5,
-      "loopFps": 46.6,
-      "stepMsAvg": 0.5677,
-      "frameMsP99": 45.1,
-      "renderMsAvg": 16.074,
-      "worldMsAvg": 13.596,
-      "worldMsP99": 29.9,
-      "gapMaxMs": 56.7,
-      "gapsOver33Ms": 32,
-      "droppedFrames": 48,
+      "seconds": 10.02,
+      "frames": 835,
+      "rafFps": 83.4,
+      "loopFps": 75.1,
+      "stepMsAvg": 0.7135,
+      "frameMsP99": 47.9,
+      "renderMsAvg": 9.748,
+      "worldMsAvg": 6.934,
+      "worldMsP99": 21.3,
+      "gapMaxMs": 42.8,
+      "gapsOver33Ms": 17,
+      "droppedFrames": 20,
       "skippedSteps": 0,
       "phase": "playing",
       "level": 15,
       "baseline": {
         "seconds": 3,
-        "frames": 756,
-        "rafFps": 251.7,
-        "loopFps": 242.8,
-        "stepMsAvg": 0.1138,
-        "frameMsP99": 5.5,
-        "renderMsAvg": 3.432,
-        "worldMsAvg": 2.899,
-        "worldMsP99": 4.2,
-        "gapMaxMs": 8.3,
+        "frames": 1493,
+        "rafFps": 497.3,
+        "loopFps": 504.2,
+        "stepMsAvg": 0.0429,
+        "frameMsP99": 2.8,
+        "renderMsAvg": 1.555,
+        "worldMsAvg": 1.318,
+        "worldMsP99": 2.3,
+        "gapMaxMs": 4.5,
         "gapsOver33Ms": 0,
         "droppedFrames": 0,
         "skippedSteps": 0,
@@ -888,14 +889,40 @@
       }
     },
     "errors": 0,
-    "failReasons": [
-      "throttled (4×) fps 46.6 < 50 (unthrottled control: render 3.432ms, 242.8fps, gap max 8.3ms)",
-      "throttled (4×) render avg 16.074ms > 12ms (unthrottled control: render 3.432ms, 242.8fps, gap max 8.3ms)"
-    ],
+    "failReasons": [],
     "fpsVsync": {
-      "fps": 119.9,
-      "frameMsP99": 8.6,
+      "fps": 120.2,
+      "frameMsP99": 8.5,
       "note": "compositor frame limiter enabled (realistic display cap)"
+    },
+    "combat": {
+      "swings": 27,
+      "enemyHits": 3,
+      "playerHits": 10,
+      "kills": 1,
+      "wakes": 2,
+      "winds": 15,
+      "heldSwings": 5,
+      "heldAfterRelease": 0,
+      "enemiesAtStart": 3,
+      "skippedOnEntry": 0,
+      "skipped": 0,
+      "phase": "gameOver",
+      "hp": 0,
+      "hpMax": 100,
+      "renderMsAvg": 1.37,
+      "fps": 425.5,
+      "errors": 0
+    },
+    "stressSoak": {
+      "seconds": 60,
+      "level": 15,
+      "items": 756,
+      "torches": 1298,
+      "fps": 220.2,
+      "frameMsP99": 6.6,
+      "droppedFrames": 0,
+      "heapGrowthMB": 0.32
     }
   },
   "blocking": [
@@ -903,7 +930,43 @@
       "area": "gauntlet",
       "module": "renderer",
       "severity": "high",
-      "issue": "[high] src/renderer/raycaster.js:2037: point-blank walls turn the frame into featureless grey mush - at the 0.22-tile collision radius lineH magnifies a 64-texel tile ~17x, darkFrac 0.037 vs the reference's 0.147; floor the perpendicular distance used for lineH and the texture step to ~0.45."
+      "issue": "[high] src/renderer/raycaster.js: Point-blank walls still read as flat poster-paint rectangles, and the fix that was supposed to close it is under-powered by roughly an order of magnitude. At PLAYER.RADIUS 0.22 the frame shows 14 of the texture's 64 texels, so every block, joint and bevel is off screen; the close-range pass (GRAIN_STEP_TEX line 277, GRAIN_FX line 292, applied line 2183) adds only -1/0/+1 colormap levels out of 64, below the 4x4 Bayer dither it rides on. Measured: local 1px-lag RMS contrast 7.81 at 0.22 tiles against 12.34 at 1.0 tiles, stone reads warm-neutral (r-b +7) rather than blue-grey (-26). -> Express the grain in ramp steps, not colormap levels: paint a tiling detail index buffer in textures.js carrying +/-2..3 steps of RAMPS.stone and substitute that index for the wall texel at raycaster.js:2166, ramped by (GRAIN_STEP_TEX / stepTex) clamped to 1. Require the 0.22 local-RMS figure within 20% of the 1.0 figure."
+    },
+    {
+      "area": "gauntlet",
+      "module": "renderer",
+      "severity": "high",
+      "issue": "[high] src/renderer/raycaster.test.mjs: The entire close-range grain pass - the fix for the previous round's scored blocker - has no test whatsoever. Deleting the `else if (stepTex < GRAIN_STEP_TEX)` branch at raycaster.js:2166-2190, or zeroing GRAIN_STEP_TEX, leaves all 43 raycaster tests and all 904 project tests green. By this project's own doctrine the blocker is unobserved, not closed. -> Add a test that renders the same wall face at perpDist 0.22 and 1.0 with a fixed seed, compares mean |dLum| between horizontally adjacent pixels over the centre band, and asserts a measured floor - then prove it red by stubbing the branch out."
+    },
+    {
+      "area": "gauntlet",
+      "module": "ui",
+      "severity": "high",
+      "issue": "[high] src/ui/hud.js: `reset()` (line 956) zeroes the pop baselines (lastScore/lastFuel/lastGems, scoreCounter.snap(0)) but main.js:900 calls it on EVERY loading->playing transition, so the next frame fires a pop for the whole carried-over score and the plaque rolls up from 0. Proven in Node (pop \"+193,740\" on frame 1) and in the browser via window.__ui. -> Add a `popsPrimed` flag: reset() clears it instead of zeroing the baselines, and the playing block primes last*/scoreCounter from the live run before computing `gained`. Test: reset() then one render at score 89090 must emit zero pops."
+    },
+    {
+      "area": "gauntlet",
+      "module": "ui",
+      "severity": "high",
+      "issue": "[high] src/ui/hud.js: `pop()` (lines 924-951) gives every pop the identical origin and spreads them only horizontally, so concurrent pops overprint - auditLayout reports \"+193,740\" overprints \"+700\" overprints \"+1:30\", all sharing y, at all five VIEWPORTS. The comment at hud.js:935-937 claims the opposite. A gem and a flask inside the 0.75-tile pickup radius is routine. -> Stagger the lane as well as the drift (p.y offset by (popCursor % 3) - 1 rows) and add a geometry test that raises two pops in one frame and asserts auditLayout returns [], proven red first."
+    },
+    {
+      "area": "gauntlet",
+      "module": "ui",
+      "severity": "high",
+      "issue": "[high] src/ui/menus.js: The level-complete panel overflows the bottom of the surface when a boon is on offer: measured 154,23 653x524 at 960x540, bottom edge y=547 on a 540-high surface (+7 px), and +2 px at 1366x768. Screenshot confirms no bottom frame or corner marks. -> Clamp the panel to Math.min(wanted, m.h - 2 * MARGIN) in drawComplete and let the row pitch absorb it, computing the height with the boon row included rather than adding it after the clamp."
+    },
+    {
+      "area": "gauntlet",
+      "module": "ui",
+      "severity": "high",
+      "issue": "[high] src/ui/layout-audit.test-util.mjs: `auditLayout`'s gutter / on-surface rule (lines 140-150) iterates `texts` only; panels are used solely as containment targets and are never checked against the surface. That is why the 960x540 overflow is reported CLEAN by all 19 geometry tests. A gate branch that has never gone red because it cannot. -> Extend the bounds loop over all boxes (or a second loop over panels) with a panel gutter of 1 * u, and run it unchanged against commit edd3fae to confirm it reports the overflow before fixing the panel."
+    },
+    {
+      "area": "gauntlet",
+      "module": "audio",
+      "severity": "high",
+      "issue": "[high] src/ui/audio/events.js: Line 153-156, case 'gameOver': the event's `cause` field ('torch' | 'slain', src/core/types.js:167/313) is DISCARDED - only `newBest` is passed on, so in New Descent a player killed by a crawler or wraith hears cues.playGameOver's torch-snuff even though their torch never went out. src/state/sim.js:1237 states in its own comment that `cause` is the one thing that must differ; menus.js:4119 already reads run.endCause and audio was left unfixed. The contract-derived gate at audio.test.mjs:1356 enumerates event TYPES and never payload fields, so the discriminator can be dropped with every test green. -> Pass it through (`cues.playGameOver(e.newBest === true, e.cause === 'slain' ? 'slain' : 'torch')`), branch playGameOver on it with a body-fall for 'slain', and widen the gate to a payload gate over every union-typed discriminator (gameOver.cause, enemyHit.kind, pickup.kind, chalk.ok, swing.hit, unlock.boon)."
     }
   ],
   "history": [
@@ -1214,6 +1277,21 @@
       "updated": "2026-09-18T04:10:53.819Z",
       "wave": "thumb-deck",
       "note": "Mobile UI wave. Death screen now names the cause; the touch controls moved off the corner map and onto a bottom-right thumb deck; three defects found by screenshot review that no test was looking for. 46/46 test files, validate-mazes and stress green, npm audit clean, 0 overlapping control pairs at every captured viewport."
+    },
+    {
+      "iteration": 29,
+      "updated": "2026-09-21T20:38:50.063Z",
+      "wave": "gauntlet",
+      "scores": {
+        "renderer": 8.3,
+        "ui": 7.8,
+        "state": 8.8,
+        "maze": 9,
+        "input": 8.7,
+        "audio": 8.2,
+        "core": 8.5
+      },
+      "stressPass": true
     }
   ],
   "openIssues": [
@@ -1244,7 +1322,7 @@
   ],
   "stressGate": {
     "pass": true,
-    "checks": "21/21",
-    "summary": "FINAL STRESS GATE PASS - 21/21 checks (logs/stress-gate.json). tools/stress.mjs full green (2000x2000 braid 0.6 + 1M shortcuts in 32.0 s, 8.00 us/cell, peak RSS 69 MB; leak loops +0.1 MB). 25/25 extreme cases incl. buildLevel 4096x4096 (3.6 s, 264 MB) and a clean RangeError on every over-limit input; no recursion in src/maze|core|state. Headless Chrome: worker builds never block a frame (max rAF gap 3.1 ms), 60 s cap soak 313.2 fps / p99 9.4 ms / 0 dropped / heap +0.55 MB, listeners flat over 5 run cycles, zero console/page/request errors. Added a New Descent cap soak (311.9 fps, p99 6.9 ms, heap +0.13 MB, up to 40 live enemies, autopilot replanned 0 times). 4x throttle at the cap is the soft spot: 50.0 fps, p99 50.1 ms, 38 dropped frames."
+    "checks": "all sections pass (Node extremes 52 cases, recursion, worker offload, 60 s soak, listeners, throttle A/B)",
+    "summary": "FINAL STRESS GATE: PASS — no src/ file modified, no real defect found (logs/stress-gate.json). Node extremes 52/52 (4096x4096 = 16.8M cells generate+validate clean, 0.41-0.76 us/cell flat from 1M to 16.8M cells, 390 MB peak RSS, heap delta 0; 18 hostile inputs all clean RangeError <0.15 ms). Zero direct or mutual recursion across 10 files, analyser self-tested red on a fixture. Worker generation never blocks a frame (cap level max rAF gap 9.4 ms; forced-sync negative control 379.8 ms proves the gate goes red). 60 s cap soak on 128x128 / 756 items / 1298 torches: 220.2 fps, frame p99 6.6 ms, 0 dropped, 0 skipped, heap +0.32 MB after forced GC. Listeners flat 24->24 / 13->13 over 5 run cycles with a 24->31->24 negative control. npm test 904 tests in 50 files, npm audit clean. 4x-throttled fps 26-32 is hardware, not regression: an A/B worktree control at 7c400ab measured 25.4 fps against HEAD 32.3 fps on the same machine minutes apart."
   }
 }
