@@ -18,12 +18,23 @@
  */
 
 /**
- * Tile values stored in `Maze.tiles`. Only these two values are legal; the validator rejects
- * anything else. FLOOR is 0 so a freshly allocated `Uint8Array` reads as "all floor", and carving
- * code always writes explicit values rather than relying on that.
- * @type {Readonly<{FLOOR: 0, WALL: 1}>}
+ * Tile values stored in `Maze.tiles`. FLOOR is 0 so a freshly allocated `Uint8Array` reads as "all
+ * floor", and carving code always writes explicit values rather than relying on that.
+ *
+ * The **generator** writes only FLOOR and WALL, and the validator rejects anything else. The other
+ * three are stamped afterwards by `deep.js` (New Descent, ARCHITECTURE.md §4.13) and are all
+ * *walls*: every consumer tests "not FLOOR" for solidity, so a new wall id is solid to collision,
+ * sight and the raycaster without any of them changing. CRACKED closes a secret chamber and breaks
+ * under the sword (CRUMBLING is the same wall one blow in); SPIKED hurts a body that runs into it.
+ * @type {Readonly<{FLOOR: 0, WALL: 1, CRACKED: 2, SPIKED: 3, CRUMBLING: 4}>}
  */
-export const TILE = Object.freeze({ FLOOR: /** @type {0} */ (0), WALL: /** @type {1} */ (1) });
+export const TILE = Object.freeze({
+  FLOOR: /** @type {0} */ (0),
+  WALL: /** @type {1} */ (1),
+  CRACKED: /** @type {2} */ (2),
+  SPIKED: /** @type {3} */ (3),
+  CRUMBLING: /** @type {4} */ (4),
+});
 
 /** Number of orthogonal directions / torch faces. */
 export const DIR_COUNT = 4;

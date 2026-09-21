@@ -84,7 +84,11 @@
  * @typedef {{open:boolean, level:number, ids:string[]}} BoonOffer
  */
 
-/** @typedef {'gem'|'oil'|'map'} ItemKind  'map' = the level's hidden map scroll (ARCHITECTURE.md §4.8) */
+/**
+ * 'map' = the level's hidden map scroll (ARCHITECTURE.md §4.8); 'pick' = a single-use pickaxe
+ * (New Descent only, §4.13).
+ * @typedef {'gem'|'oil'|'map'|'pick'} ItemKind
+ */
 
 /**
  * A collectible. `x,y` are the tile centre (tx+0.5, ty+0.5) in world units.
@@ -120,14 +124,22 @@
  * @property {Torch[]} torches
  * @property {number} fuel            starting fuel seconds for the level
  * @property {number} par             par time seconds (for the summary screen)
+ * @property {DeepFeatures} [deep]    New Descent's stamped features (§4.13); absent in Classic
+ */
+
+/**
+ * What `src/maze/deep.js` stamped into a New Descent level (§4.13). Every entry is a tile index
+ * (`ty * width + tx`): `seals` are the cracked walls closing a secret chamber, `rooms` is every
+ * chamber floor tile (flattened — the spawner keeps monsters out of them), `spikes` the spiked walls.
+ * @typedef {{seals:number[], rooms:number[], spikes:number[]}} DeepFeatures
  */
 
 // ─── Input ───────────────────────────────────────────────────────────────────────────────────
 
 /**
  * Edge-triggered semantic actions (menu navigation and toggles).
- * `chalk` marks the wall ahead (§4.9).
- * @typedef {'confirm'|'back'|'pause'|'map'|'up'|'down'|'left'|'right'|'mute'|'chalk'|'auto'|'attack'} InputAction
+ * `chalk` marks the wall ahead (§4.9); `dig` spends a pickaxe on it (§4.13).
+ * @typedef {'confirm'|'back'|'pause'|'map'|'up'|'down'|'left'|'right'|'mute'|'chalk'|'auto'|'attack'|'dig'} InputAction
  */
 
 /**
@@ -182,11 +194,16 @@
  * @typedef {{best:BestScore, progress:Progress}} Profile
  */
 
-/** @typedef {'crawler'|'wraith'} EnemyKind */
+/**
+ * `'gorger'` hunts the other creatures and is heard before it is seen; `'thief'` (the Pilferer)
+ * takes the torch and runs (§4.13).
+ * @typedef {'crawler'|'wraith'|'gorger'|'thief'} EnemyKind
+ */
 
 /**
  * An enemy's state machine (§4.11). `dead` slots stay in the pool until the corpse timer frees them.
- * @typedef {0|1|2|3|4|5|6} EnemyState  0 idle · 1 chase · 2 windUp · 3 strike · 4 recover · 5 stagger · 6 dead
+ * `flee` is a Pilferer running with the torch, `feed` a Gorger over its kill (§4.13).
+ * @typedef {0|1|2|3|4|5|6|7|8} EnemyState  0 idle · 1 chase · 2 windUp · 3 strike · 4 recover · 5 stagger · 6 dead · 7 flee · 8 feed
  */
 
 /**
@@ -218,6 +235,8 @@
  * @property {number} poise          seconds of stagger immunity left (`COMBAT.STAGGER_IMMUNE` after
  *   a stagger, then counted down): at 0 the next blow interrupts it, above 0 the blow still lands
  *   but does not — which is what stops a rhythm-swinger locking a creature down for ever
+ * @property {number} prey           pool index of the creature a Gorger is hunting, −1 for none (§4.13)
+ * @property {boolean} carry         this Pilferer is holding the player's torch (§4.13)
  */
 
 /**
@@ -264,7 +283,9 @@
  * `kills` counts enemies felled this run; `iframes` is the invulnerability left after a hit.
  * `endCause` is how the run ended (§4.12) — `'torch'` until `endRun` says otherwise, so a run in
  * progress and a run ended by a dead torch read identically, which is the honest default.
- * @typedef {{score:number, gems:number, gemsTotal:number, fuel:number, fuelMax:number, levelTime:number, totalTime:number, levelScore:number, bestCombo:number, refuels:number, distance:number, mapFound:boolean, chalk:number, reserve:number, emberUsed:boolean, hp:number, hpMax:number, kills:number, iframes:number, endCause:EndCause}} RunStats
+ * `picks` is how many pickaxes are held (carried between floors) and `torchStolen` is true while a
+ * Pilferer has the torch (§4.13); both are 0/false in Classic Descent.
+ * @typedef {{picks:number, torchStolen:boolean, score:number, gems:number, gemsTotal:number, fuel:number, fuelMax:number, levelTime:number, totalTime:number, levelScore:number, bestCombo:number, refuels:number, distance:number, mapFound:boolean, chalk:number, reserve:number, emberUsed:boolean, hp:number, hpMax:number, kills:number, iframes:number, endCause:EndCause}} RunStats
  */
 
 /**
@@ -275,7 +296,8 @@
 /**
  * Values recomputed every step for renderer/hud/audio (the `GameState.derived` shape).
  * `threat` is 0..1, the nearest awake enemy's proximity — always 0 in Classic Descent (§4.11).
- * @typedef {{exitDist:number, nearExit:number, lowFuel:boolean, scrollSense:number, threat:number}} Derived
+ * `dread` is 0..1, the nearest living Gorger's proximity **awake or not** (§4.13).
+ * @typedef {{exitDist:number, nearExit:number, lowFuel:boolean, scrollSense:number, threat:number, dread:number}} Derived
  */
 
 /**
@@ -303,6 +325,8 @@
  * @property {Perks} perks            numbers derived from `progress` (§4.9)
  * @property {BoonOffer} offer        the boon pending on a level clear (§4.9)
  * @property {ChalkMark[]} marks      chalk marks on this level (§4.9)
+ * @property {number[]} breaks        tile indices broken to floor on this level (§4.13); a fresh
+ *   array per level, like `marks`, so identity + length drive every consumer's resync
  * @property {GameEvent[]} events     events emitted by the LAST step (cleared at start of each step)
  */
 
@@ -316,7 +340,12 @@
  *   | {type:'unlock', id:string, rank:number, boon:boolean}
  *   | {type:'swing', hit:boolean}
  *   | {type:'enemyHit', kind:EnemyKind, x:number, y:number, damage:number, killed:boolean}
- *   | {type:'playerHit', kind:EnemyKind, damage:number, x:number, y:number}
+ *   | {type:'playerHit', kind:EnemyKind|'spikes', damage:number, x:number, y:number}
+ *   | {type:'wallHit', x:number, y:number}
+ *   | {type:'wallBreak', x:number, y:number, tx:number, ty:number, by:'sword'|'pick', secret:boolean}
+ *   | {type:'dig', ok:boolean, x:number, y:number}
+ *   | {type:'torchStolen', x:number, y:number} | {type:'torchBack', x:number, y:number}
+ *   | {type:'predation', kind:EnemyKind, x:number, y:number}
  *   | {type:'enemyWake', kind:EnemyKind, x:number, y:number}
  *   | {type:'enemyWind', kind:EnemyKind, x:number, y:number}} GameEvent
  */
@@ -355,6 +384,8 @@
  * @property {number} [oilSense]      flasks within this many tiles draw through walls (default 0)
  * @property {number} [whisper]       dead-end branch depth to darken (default 0 = off)
  * @property {Enemy[]} [enemies]      live enemies to billboard (New Descent, §4.11; empty otherwise)
+ * @property {number[]} [breaks]      tiles broken on this level (§4.13); a change in length resyncs
+ *   the sprite/light indexes and forgets the baked sconce visibility
  * @property {{st:number, phase:number, kick:number}|null} [weapon]  the first-person sword: its
  *   state, 0..1 progress through that state, and a 0..1 recoil — null draws nothing (§4.11)
  */

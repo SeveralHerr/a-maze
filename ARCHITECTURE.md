@@ -1602,6 +1602,132 @@ for the sentence on the screen. A player killed by a crawler was told *"Your tor
 which is not a death message, it is the wrong death message. `menus.js` picks its heading off the
 field: `HEADING_OUT` for `'torch'`, `HEADING_SLAIN` for `'slain'`.
 
+### 4.13 The Deep wave — remains, the Gorger, the Pilferer, the pickaxe, spiked walls and secret chambers _(cross-module seam)_
+
+Seven additions to **New Descent only**. Classic Descent must not regress (§4.11's rule stands): a
+classic level is built from byte-identical params, a classic step makes none of the new calls, and
+every new `RenderView`/`GameState` field reads as its empty default there.
+
+| # | feature | one line |
+|---|---------|----------|
+| 1 | **Remains** | a killed enemy's body stays where it fell for the rest of the floor — a free breadcrumb |
+| 2 | **Carrion** | from `DEEP.CARRION_FROM` the floor is seeded with bodies the player did not make — the breadcrumb lies, and then the Gorger explains why |
+| 3 | **The Gorger** (`'gorger'`) | huge, slow, heavy. It **hunts the other creatures** and feeds on them, and the player hears it long before they see it: `derived.dread` |
+| 4 | **The Pilferer** (`'thief'`) | small and quick. Its strike does no damage: it **takes the torch and runs**, leaving `view.light × DEEP.THIEF.DARK_LIGHT` and a flame bobbing away down the corridor |
+| 5 | **The pickaxe** (`'pick'` item, `'dig'` action) | single use: knocks the wall ahead into floor |
+| 6 | **Spiked walls** (`TILE.SPIKED`) | solid; running into one costs `DEEP.SPIKE_DAMAGE` |
+| 7 | **Secret chambers** (`TILE.CRACKED`) | a dead-end branch sealed behind a cracked wall the sword can break; always holds a flask, gems and sometimes a pickaxe |
+
+#### Tiles (`src/maze/constants.js`)
+
+`TILE` gains `CRACKED: 2`, `SPIKED: 3` and `CRUMBLING: 4` (a cracked wall that has taken one blow).
+**Every consumer already treats "not `TILE.FLOOR`" as solid** (`sim.solidAt` says so in as many
+words), so all three are walls to collision, line of sight, the DDA and the map without a change.
+`validateMaze` still accepts only FLOOR/WALL: it runs on the generator's output, *before* the
+features are stamped, and `Validation` therefore describes the maze with every seal open — which is
+the honest reading, because every seal can be opened.
+
+#### Placement (`src/maze/deep.js`, called by `buildLevel` only when `params.deep` is present)
+
+`LevelParams.deep = {secrets:number, spikes:number, picks:number}` comes from
+`balance.deepParams(level)`; **main.js adds it to `levelParams(level)` only in `'combat'`**, so a
+classic build never sees it and stays byte-identical. `placeDeepFeatures(maze, validation, items,
+torches, deep, seed) → DeepFeatures` runs after `populateLevel`, on its own `fork('deep')` stream
+(no existing draw moves), mutates `maze.tiles` and appends to `items`:
+
+```js
+/** @typedef {{seals:number[], rooms:number[], spikes:number[]}} DeepFeatures  tile indices */
+```
+
+- **Secret chambers.** A candidate is a dead-end branch: walk from a leaf tile to the first junction;
+  the *last gap tile before the junction* is the **seal**, everything behind it is the **room**
+  (1–`MAX_ROOM_CELLS` cells). Rejected when the room or seal touches the solution path, the start,
+  the exit, any existing item (so **no chain flask and no map scroll is ever sealed in** — the §1
+  guarantee is untouched by construction, and `deep.test.mjs` re-walks `walkRefuelChain` to prove
+  it), a sconce facing the seal, or `DEEP_CLEAR_TILES` of the start. The seal becomes
+  `TILE.CRACKED`; the room receives **one oil flask, 2–3 gems, and a pickaxe in the first chamber
+  of the floor** (35 % in the others). `rooms` is every room floor tile, flattened.
+- **Spiked walls.** Rejection-sampled interior wall tiles with at least one floor neighbour, no
+  sconce on any face, not within `DEEP_CLEAR_TILES` of the start, never a seal.
+- **Loose pickaxes.** `picks` of them on free dead-end tiles off the route.
+
+`LevelData.deep?: DeepFeatures` carries the lists. O(tiles) once, in the worker, like the rest of
+population.
+
+#### State (`src/state`)
+
+- **`balance.js`** — `COMBAT.GORGER`, `COMBAT.THIEF` (same block shape as the first two; the thief
+  adds `fleeSpeed`), `enemyStats(kind)` becomes a table lookup, and a frozen `DEEP` table owns every
+  new number. `deepParams(level)` and `deepSpawns(level) → {gorgers, thieves, carrion}`. The special
+  kinds **replace** ordinary spawns inside `combatParams(level).count`; `MAX_ENEMIES` is unchanged
+  and is still the number §6 rests on.
+- **`EnemyKind`** = `'crawler'|'wraith'|'gorger'|'thief'` — `ENEMY_KINDS` appends, never reorders
+  (it is the save format). **`EnemyState`** gains `7 flee` and `8 feed`. `Enemy` gains
+  `prey:number` (pool index a gorger is hunting, −1 none) and `carry:boolean` (this thief holds the
+  player's torch).
+- **Remains:** a dead enemy is never recycled within a floor; `t` stops at `CORPSE_SECONDS`.
+  Carrion is spawned dead with `t = CORPSE_SECONDS`. The save's `foes` keeps the dead too (hp 0).
+- **The Gorger** wakes, chases and strikes the player through the same state machine as everything
+  else. While *not* awake and within `DEEP.ACTIVE_TILES` of the player it **hunts**: every
+  `PREY_SCAN_S` it picks the nearest living non-gorger inside `PREY_TILES` with line of sight, seeks
+  it with the same wall-sliding move, and kills it on contact — `{type:'predation', kind, x, y}`,
+  no score, no purse — then `feed`s for `FEED_SECONDS`. O(gorgers × MAX_ENEMIES) on a scan step,
+  both constants. `derived.dread` (0..1) is the proximity of the nearest living gorger inside
+  `DEEP.DREAD_TILES`, **awake or not** — that is the point of it.
+- **The Pilferer** wakes and closes like a crawler. Its strike, if it connects while
+  `run.torchStolen` is false, sets it, sets `e.carry`, emits `{type:'torchStolen', x, y}` and enters
+  `flee`: a **corridor runner** that at each tile centre picks the open neighbour (never the one it
+  came from unless cornered) that maximises distance from the player — O(4), no pathfinding (§6).
+  After `THIEF.TIRE_SECONDS` it cowers (`idle`, still carrying) until the player is close again.
+  Killing a carrier, finishing the floor or continuing a save returns the torch —
+  `{type:'torchBack', x, y}`. The torch **keeps burning** while it is gone: the clock does not stop
+  because someone else is holding it.
+- **`src/state/deep.js`** (a leaf: imports `maze/constants`, `balance`, `core/math` only) —
+  `castWall(state, reach, out)` is the one DDA "what wall am I looking at" (chalk, dig and the sword
+  share it; chalk's behaviour is pinned by its existing tests), `breakWall(state, tx, ty, by)` turns
+  a tile to floor, drops sconces mounted on it, appends the index to `state.breaks` and emits
+  `{type:'wallBreak', x, y, tx, ty, by:'sword'|'pick', secret:boolean}` (a seal pays
+  `DEEP.SECRET_SCORE × level`), `strikeWall(state)` is the sword meeting `CRACKED → CRUMBLING →`
+  broken (`{type:'wallHit', x, y}` on the first blow), `digWall(state)` spends `run.picks` on any
+  non-border wall inside `DEEP.DIG_REACH` (`{type:'dig', ok, x, y}`), and `spikedContact(state,
+  blocked)` answers whether the wall that just stopped the body is `SPIKED`. Spikes hurt through
+  the same `hurtPlayer` a creature's blow does — i-frames, shake, hitstop — as
+  `{type:'playerHit', kind:'spikes', …}`, so every piece of hurt feedback is inherited.
+- `RunStats` gains `picks` (carried between floors, capped `DEEP.MAX_PICKS`) and `torchStolen`;
+  `GameState` gains `breaks:number[]` (this floor's broken tiles — a fresh array per level, like
+  `marks`); `Derived` gains `dread`. `InputAction` gains `'dig'`; `ItemKind` gains `'pick'`.
+- **Saved runs:** `mid` gains `breaks:number[]` and `picks`; `foes` keeps corpses. A stolen torch is
+  not persisted — continuing returns it.
+
+#### Renderer
+
+- `TextureSet` gains `cracked`, `crumbling` and `spiked` (`src/renderer/wallfx.js`), **derived from
+  that set's own `wall[0]`** so all seven tilesets get them without seven paint jobs: cracks are
+  darkened along a seeded fracture (palette-nearest, never off-palette), spikes are `RAMPS.steel`
+  cones over the darkened course. `raycaster.js` picks the texture off the tile value on the one
+  line that already picks the variant — one compare per wall column.
+- `createCombatTextures` paints `gorger` and `thief` with the same view/pose layout; creature
+  painting and `ENEMY_ART` become **kind-keyed tables** rather than `crawler ? a : b`.
+- A corpse is drawn for as long as it exists (frame `DIE_B`, settled), no longer culled at
+  `CORPSE_FADE`. A thief with `carry` gets a flame billboard above its hands, painted in glow
+  colours so it is visible from the dark.
+- `RenderView` gains `breaks?:number[]`; a change in its length re-runs `syncIndexes` and forgets
+  the baked sconce visibility, so light finds the new opening. `'pick'` items get a sprite.
+
+#### UI, audio, input
+
+- `hud.js` draws a **PICK ×n** chip while `run.picks > 0` and a **TORCH STOLEN** state on the fuel
+  gauge; main.js raises notices for `torchStolen`, `torchBack`, a failed `dig`, a first pickaxe and
+  a found chamber.
+- `audio.js` voices `wallHit`, `wallBreak`, `torchStolen`, `torchBack`, `predation` (panned, distance
+  attenuated), the two new kinds' wake/wind, a `'pick'` pickup — and **the dread**: a slow heartbeat
+  and a sub-bass growl riding `derived.dread`, the fearful twin of the portal hum.
+- `bindings.js`: `'dig'` is action 12 — `KeyR`, pad button 6 (left trigger: a deliberate squeeze, it
+  spends something). `touch-overlay.js`: a **PICK** button in the primary row, left of ATTACK, only
+  while `run.picks > 0` — the system row keeps its three buttons and its stick-zone arithmetic.
+- `post`: main.js lets `derived.dread` pull the vignette in on the heartbeat (dropped under Reduced
+  Motion), so the cue exists with the sound off.
+
 ## 5. Quality gates (automated)
 - `npm test` — every `src/*/*.test.mjs` (node:test) in its own process (**904 tests in 50 files** —
   core 86, input 112, maze 94, renderer 135, state 222, ui 255).
