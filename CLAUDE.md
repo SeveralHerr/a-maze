@@ -147,6 +147,39 @@ you think. Three ways this has actually gone wrong here:
   vacuously. Deriving the FUEL list this way immediately exposed a regex bug the hand-written list
   had hidden. Skill: `contract-derived-gates`.
 
+- **A number SOLVED from a model is not a number measured off the artefact.** The sword's
+  motion trail was stroked along a tip table that was honestly derived per pose — and for
+  three of the four cut poses that derivation puts the point at x −6 to −12 on a
+  64-texel card. The art has the blade clipped there; the table describes a sword that was
+  never drawn, and a 16-texel error is 48 screen pixels, which is exactly the distance at
+  which a trail stops reading as a trail. Wherever a later stage crops, rounds, clamps or
+  rasterises, the number has to come from AFTER that stage — and the gate needs two
+  assertions, because "in range" passes for a value clamped to the edge. The second one is
+  "on a texel the art actually drew". Skill: `measure-the-artefact-not-the-model`.
+- **"It looks like a bottle" is a claim about a SHAPE, and a shape can be measured.** Three
+  passes at the spiked wall produced bottles, then funnels, then bells — each defensible
+  texel by texel, each resembling a different container — because "reads as X" is about
+  silhouette semantics and colour passes do not touch those. Name the wrong reading, list
+  the geometric properties that make it available (a vertical axis, a horizontal line
+  underneath, no offset shadow), and gate each one. The fix that worked was structural, not
+  cosmetic: nothing pours out of a spike leaning 27° off plumb. Skill: `silhouette-reads-as`.
+- **The same staging bug in two shots is a missing rule, not two mistakes.** A camera parked
+  inside `PICKUP_RADIUS` collects the item and the HUD pops the score across the middle of
+  the world band — exactly where every subject is. It was fixed in the pickaxe shot and
+  reappeared in the dig shot the same afternoon. Two shots each solving it for themselves is
+  how it comes back a third time; the rule belongs in the staging helper (`S.place` now backs
+  off down the sight line), where it is impossible to forget.
+- **A subject check computed before a wait is a check of a scene that no longer exists.**
+  Sampling the dread heartbeat for 1.6 s gave an awake Gorger 1.6 s to charge, and the
+  picture that came back was the inside of its mouth — and it PASSED, because the check had
+  run at staging time and been cached. Whatever a shot waits for, HOLD the subject across
+  the wait and evaluate every clause of the claim in the `after` callback, at the shutter.
+- **A shot that cannot be staged cleanly is not a shot.** When no legal camera position
+  existed, the honest move was to report FAILED and find out why — which is how the pickaxe
+  shot was discovered to have been standing inside a still-sealed chamber, a place no player
+  can be, for its entire existence. Staging that quietly settles for a contaminated frame
+  turns a structural impossibility into a picture nobody questions.
+
 ## Layout is arithmetic, not photography
 A screenshot answers "does this look wrong" only if the defect happens to be where you looked.
 "Does this button cover that panel" is a subtraction, so do the subtraction: have the UI report
