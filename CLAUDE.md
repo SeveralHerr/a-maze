@@ -180,6 +180,42 @@ you think. Three ways this has actually gone wrong here:
   can be, for its entire existence. Staging that quietly settles for a contaminated frame
   turns a structural impossibility into a picture nobody questions.
 
+- **A measurement over a region returns a number whatever is in the region.** "The cast shadow sits
+  at x 31.7 and the steel at 31.6" was true, and the bucket it measured was 366 texels of shadow
+  against 498 of untouched seam, 120 of course feather and 84 of socket bruise — the subject was
+  outvoted two to one, and the assertion had passed only for as long as the effect was strong
+  enough to win anyway. Name everything else that lands in the bucket BEFORE reading the number,
+  and sanity-check the order of magnitude: a flame is not 230x another flame in the same room
+  (413 against 96334 was counting how far a sconce's LIGHT reaches, not how big its fire is).
+  Skill: `gate-reads-the-subject`.
+- **A threshold is a claim about what is ACHIEVABLE, not about what was wrong.** "Under 16% of a
+  spike's steel may be the ramp's darkest step" was picked because the art shipped at 38%. A spike
+  is 63 texels, so one outline column already costs a quarter of it and no outlined shape that size
+  could ever have passed. Re-derive in the units the thing is built from — a line is one texel per
+  row, two lines are two — and the rule survives the art being re-laid. Skill:
+  `threshold-from-the-possible`.
+- **Two gates that trade are one design decision, not two numbers.** A pickup had to stay legible
+  on a dark floor and the same tool in the hand had to not out-shine the sword, and both read one
+  material list: every step that satisfied one broke the other. The tell is alternating failures as
+  a single constant moves. The answer was not a compromise value, it was that an icon read across a
+  room and a tool held in front of a torch are two jobs — split only what the claims disagree
+  about, and share the rest.
+- **A floor catches a DISAPPEARANCE; it does not pin a past size.** `smearPixels > 300` was set
+  when the trail was a six-texel slab, and fired the moment the trail was deliberately thinned to a
+  ribbon. After making anything legitimately smaller, dimmer or rarer, go and look at the floors
+  that were set against its old size.
+- **Report the findings that MEASURING killed.** Four of this pass's thirteen candidate defects
+  died on contact with a number — a flash said to wash out contrast that raises it (sd 25.4 to
+  36.5), a dungeon said not to darken that halves (48.1 to 27.6), dust said to be drawn from the
+  gem palette that was a gem lying on the floor, and a merged pair of spikes that was an artefact
+  of running the blob finder over real masonry. Writing them down is the difference between nine
+  changes and thirteen, four of which would have been wrong.
+- **A runner that cannot see a test is a gate that does not read the thing it guards.** `npm test`
+  descended exactly one directory, so a test written beside `src/deep-fx.js` — integrator code,
+  which lives at the root of `src/` — was invisible to it and to CI. The file was there, it passed
+  by hand, and the summary line still said 55 of 55. Whenever a new KIND of file gets its first
+  test, check the runner's glob actually picks it up.
+
 ## Layout is arithmetic, not photography
 A screenshot answers "does this look wrong" only if the defect happens to be where you looked.
 "Does this button cover that panel" is a subtraction, so do the subtraction: have the UI report

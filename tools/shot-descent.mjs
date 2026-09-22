@@ -16,7 +16,10 @@ const arg = (name, def) => {
   const i = args.indexOf('--' + name);
   return i >= 0 && i + 1 < args.length ? args[i + 1] : def;
 };
-const TAG = arg('tag', 'r1');
+// A shot tag becomes a directory name under logs/, so it is restricted to characters that cannot
+// leave it. `--tag ../../..` would otherwise write PNGs wherever the argument pointed — a local
+// tool run by the repo's owner, but a path built from an argument is a path built from an argument.
+const TAG = arg('tag', 'r1').replace(/[^A-Za-z0-9._-]/g, '');
 const OUT = arg('out', 'logs/descent');
 const URL = arg('url', 'http://localhost:5173').replace(/\/$/, '');
 const LEVEL = Math.max(1, Number(arg('level', '2')) | 0);

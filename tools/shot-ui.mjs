@@ -26,7 +26,10 @@ const arg = (name, def) => {
 };
 const has = (name) => args.includes('--' + name);
 
-const TAG = arg('tag', 'ui');
+// A shot tag becomes a directory name under logs/, so it is restricted to characters that cannot
+// leave it. `--tag ../../..` would otherwise write PNGs wherever the argument pointed — a local
+// tool run by the repo's owner, but a path built from an argument is a path built from an argument.
+const TAG = arg('tag', 'ui').replace(/[^A-Za-z0-9._-]/g, '');
 const URL_BASE = arg('url', 'http://localhost:5173');
 const SEED = Number(arg('seed', '1337'));
 const ONLY = arg('only', '');
