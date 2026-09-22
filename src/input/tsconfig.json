@@ -31,5 +31,5 @@
     "lib": ["ES2022", "DOM"],
     "types": []
   },
-  "files": ["bindings.js", "touch-overlay.js", "input.js", "fullscreen.js"]
+  "files": ["bindings.js", "touch-overlay.js", "input.js", "fullscreen.js", "focus.js"]
 }

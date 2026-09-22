@@ -173,6 +173,9 @@ export class FakeDocument extends FakeNode {
     /** @type {FakeNode|null} */
     this.fullscreenElement = null;
     this.exitFullscreenCalls = 0;
+    // Keyboard focus (for `focus.test.mjs`). A framed document starts WITHOUT it — that is the
+    // whole defect `focus.js` exists for — and `FakeWindow.focus()` is what hands it over.
+    this.focused = false;
     const doc = this;
     const html = /** @type {any} */ (this.documentElement);
     html.requestFullscreenCalls = 0;
@@ -205,6 +208,11 @@ export class FakeDocument extends FakeNode {
     this.exitPointerLockCalls++;
     this.pointerLockElement = null;
   }
+
+  /** @returns {boolean} */
+  hasFocus() {
+    return this.focused;
+  }
 }
 
 export class FakeWindow extends FakeNode {
@@ -218,6 +226,13 @@ export class FakeWindow extends FakeNode {
     this.media = {};
     this.performance = { now: () => this.clock };
     this.clock = 0;
+    this.focusCalls = 0;
+  }
+
+  /** Take the keyboard for this window's document, the way an iframe's `window.focus()` does. */
+  focus() {
+    this.focusCalls++;
+    this.document.focused = true;
   }
 
   /** @param {string} q */

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>A-MAZE — embed harness</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #1b1b22; color: #cfd2dc; font: 14px/1.5 system-ui, sans-serif; }
+  header, footer { padding: 12px 16px; }
+  a { color: #f59e0b; }
+  #frame-wrap { width: 960px; height: 540px; max-width: 100%; margin: 0 auto; background: #000; }
+  iframe { width: 100%; height: 100%; border: 0; display: block; }
+  #probe { padding: 8px 16px; font-family: ui-monospace, monospace; white-space: pre; }
+</style>
+</head>
+<body>
+<!-- Local stand-in for the itch.io embed: the game runs in an iframe that does NOT have keyboard
+     focus when the page loads, exactly as it does on itch. The parent chrome around it is what
+     steals the arrow keys when the frame never takes focus. Open
+     http://localhost:5173/tools/embed.html and play without clicking the page background first. -->
+<header><strong>Embed harness</strong> — the game below is framed like itch.io. The parent page owns the keyboard until the frame takes focus.</header>
+<div id="frame-wrap">
+  <iframe id="game" src="/" allow="autoplay; fullscreen; gamepad" allowfullscreen></iframe>
+</div>
+<div id="probe">parent has focus: true</div>
+<footer><a href="/">open the game directly</a></footer>
+<script>
+  const probe = document.getElementById('probe');
+  setInterval(() => {
+    probe.textContent =
+      'parent document.hasFocus(): ' + document.hasFocus() +
+      '\nfocused element: ' + (document.activeElement && document.activeElement.id || document.activeElement.tagName);
+  }, 200);
+</script>
+</body>
+</html>

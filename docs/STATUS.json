@@ -1,5 +1,5 @@
 {
-  "updated": "2026-09-22T10:59:59.170Z",
+  "updated": "2026-09-22T16:09:33.626Z",
   "iteration": 36,
   "passThreshold": 8.5,
   "wave": "deep",
@@ -1432,6 +1432,8 @@
     }
   ],
   "openIssues": [
+    "itch.io embed FOCUS fix landed (src/input/focus.js): a framed game is never handed the keyboard, so the movement keys walked nothing and the arrows scrolled the store page. Measured against tools/embed.html: 0 of 3 keydowns delivered to the frame before anything focused it; window.focus() from inside made all 3 arrive, and a pointerover now flips document.hasFocus() false->true with no click. NOT YET VERIFIED ON ITCH ITSELF - the deployed build is the only place the real embed exists.",
+    "PRE-EXISTING RED, NOT FROM THE FOCUS FIX: src/renderer/enemies.test.mjs (\"painting the set is affordable on a loading screen\", a timing assertion) and src/renderer/raycaster.test.mjs (3 failures incl. \"the motion streak fades out instead of vanishing between two frames\") fail against the uncommitted sword-smear/pickaxe work already in this tree. Neither file imports src/input or src/main.js. src/input is 127/127 green.",
     "GORGER COUNTERPLAY IS STILL DEGENERATE FOR ONE POLICY: backing off on the telegraph finishes every fight at 100 hp, at every depth. Geometry, not tuning (see modules.state.openIssue). Trading is now a real curve: 56 hp at floor 3, 16 by floor 8, death at floor 12.",
     "The stolen-torch pulse suppresses the low-fuel peripheral alarm in hud.js, at the moment the screen is darkest (modules.state.issues).",
     "RENDERER SCORED 6.0 AND DOES NOT PASS (threshold 8.5). The four high issues are in modules.renderer.issues: the Gorger ships coral because no purple survives the warm colormap; its head is inside its torso and its front and back are 82% the same silhouette; the crawler corpse is 129% of its standing height and 30% taller than the dead Gorger; and the eyes-first-out-of-the-dark promise is dead content for 3 of 4 kinds.",

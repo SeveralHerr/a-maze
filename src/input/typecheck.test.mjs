@@ -32,6 +32,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -96,11 +97,18 @@ test('src/input type-checks clean: the `// @ts-check` in every file is actually 
     [],
     'src/input/tsconfig.json parses',
   );
-  // Every runtime file this module ships. Asserted rather than assumed: a config that silently
-  // stopped naming `input.js` would leave this gate green over nothing at all.
+  // Every runtime file this module ships. Read off the DIRECTORY, not transcribed: a hand-written
+  // list beside the real one is decoration, and the drift arrives in the file nobody remembered to
+  // add — `focus.js` was written, checked in, and would have type-checked nowhere until someone
+  // noticed. The floor keeps a glob that silently matched nothing from passing vacuously.
+  const shipped = fs
+    .readdirSync(HERE)
+    .filter((f) => f.endsWith('.js'))
+    .sort();
+  assert.ok(shipped.length >= 4, `expected at least 4 runtime files in src/input, found ${shipped.length}`);
   const named = new Set(parsed.fileNames.map((/** @type {string} */ f) => path.basename(f)));
-  for (const f of ['bindings.js', 'touch-overlay.js', 'input.js', 'fullscreen.js']) {
-    assert.ok(named.has(f), `the config names ${f} — otherwise this gate checks less than it claims`);
+  for (const f of shipped) {
+    assert.ok(named.has(f), `tsconfig.json names ${f} — otherwise this gate checks less than it claims`);
   }
 
   const program = ts.createProgram(parsed.fileNames, parsed.options);

@@ -42,6 +42,7 @@ import { createAutopilot } from './state/autopilot.js';
 import { createInput } from './input/input.js';
 import { CONTROL_HINTS } from './input/bindings.js';
 import { createFullscreen, shouldAutoFullscreen } from './input/fullscreen.js';
+import { createFocusGrab, shouldGrabFocus } from './input/focus.js';
 import { createMazeClient } from './maze/client.js';
 
 import { SMEAR_POSES, createRaycaster } from './renderer/raycaster.js';
@@ -529,6 +530,13 @@ function boot() {
     },
     touchRoot: /** @type {HTMLElement|null} */ (touchRoot),
   });
+
+  // ── Keyboard focus (itch.io embed, §4.7) ────────────────────────────────────────────────────
+  // An iframe does not own the keyboard until something focuses it, and until it does the movement
+  // keys walk nothing and the arrows scroll the store page behind the game. Measured at 0 keydowns
+  // delivered to the framed game before anything focuses it — see `src/input/focus.js`. Nothing is
+  // grabbed in a top-level tab, which already has the keyboard.
+  const focusGrab = shouldGrabFocus({ headless: HEADLESS, embedded: EMBEDDED }) ? createFocusGrab() : null;
 
   // ── Fullscreen (itch.io embed, §4.7) ────────────────────────────────────────────────────────
   // The whole document goes fullscreen, not `#view`: every layer (HUD, menus, touch stick) has to
@@ -1317,6 +1325,9 @@ function boot() {
   fullscreen.onChange((active) => {
     scheduleLayout();
     if (!active) autoPause();
+    // Leaving fullscreen can hand the keyboard back to the page around the embed, which is how a
+    // resumed run ends up ignoring WASD after one Escape. Take it back on the way out.
+    if (!active && focusGrab) focusGrab.grab();
   });
 
   // ─── Frame ────────────────────────────────────────────────────────────────────────────────
@@ -1734,6 +1745,7 @@ function boot() {
       () => mazeClient.dispose(),
       () => input.destroy(),
       () => fullscreen.destroy(),
+      () => focusGrab && focusGrab.destroy(),
       () => audio.dispose(),
       () => raycaster.dispose(),
       () => post.destroy(),

@@ -24,6 +24,10 @@ node tools/verify.mjs --tag x     # headless Chrome autopilot run → logs/x.jso
                                   #   needs `npm run serve` running and Chrome (CHROME_PATH)
                                   #   --seed N --soak 20 --fps 5 --url ... --keep-open
 ```
+`/tools/embed.html` (dev-server only, never deployed) frames the game the way itch.io does — the
+one place a **framed-only** defect is reproducible locally. Read `iframe.contentDocument.hasFocus()`
+and count `keydown`s delivered to the frame; do not trust a screenshot, and check
+`document.visibilityState` before believing anything about timers, rAF or fullscreen there.
 Useful URLs while the dev server is up:
 `/` · `/?debug=1` (FPS + logging) · `/?headless=1` (exposes `window.__game`) · `/?seed=1337`
 (pins the run seed) · `/?fatal=1` (shows the boot failure screen) · `/src/renderer/preview.html`
@@ -265,6 +269,28 @@ you think. Three ways this has actually gone wrong here:
   which lives at the root of `src/` — was invisible to it and to CI. The file was there, it passed
   by hand, and the summary line still said 55 of 55. Whenever a new KIND of file gets its first
   test, check the runner's glob actually picks it up.
+
+- **A bug reported as "X doesn't work on itch" is a bug in a CONTEXT the local page does not have.**
+  "The buttons and the movement keys don't always work, I think it's fullscreen" was three
+  hypotheses deep before anything was measured, and the fullscreen path turned out to be correct
+  already. What no local run could show is that the game is an **iframe**: framed, freshly loaded,
+  three `w` presses delivered **0** keydowns to the game, and `window.focus()` from inside made all
+  three arrive. Build the missing context (`tools/embed.html`) before reasoning about it — an
+  embed, a phone, a cold cache and a second monitor are each a context, and each is cheap to stand
+  up next to the thing that only fails there.
+- **A browser harness can stop measuring halfway through a session.** The same key dispatch that
+  delivered three presses earlier delivered none to *either* frame once the window was occluded,
+  and `document.visibilityState` was `hidden` the whole time — which also froze the splash
+  mid-animation and would have made any fullscreen result a lie. Re-establish that the harness
+  still works (a positive control, on the same page, in the same minute) before reading a negative
+  result as evidence; and when it cannot be re-established, say which half of the claim is
+  measured and which is not.
+- **`git stash` is not a read-only inspection command.** A `git stash push --keep-index` typed to
+  "look at someone else's diff" silently reverted every tracked file of this session's work,
+  including a fake-DOM edit the new tests depend on. `git stash list` then `git stash pop` got it
+  back, and the tell was the harness reporting the file had changed on disk. To look at a diff,
+  use `git diff`; to look at a clean tree, use a worktree. See `shared-worktree-guard`.
+
 
 ## Layout is arithmetic, not photography
 A screenshot answers "does this look wrong" only if the defect happens to be where you looked.

@@ -545,6 +545,18 @@ reaches `#overlay` and both pointer lock and the virtual stick die silently.
   `!headless && embedded && setting` — fullscreen is only automatic inside an embed (itch.io), where
   the iframe is small; a top-level tab already owns the window, and `?headless=1` tools never get it
   unless they ask with `?fullscreen=1`.
+- `focus.js` — `createFocusGrab({env?}) → { grab():boolean, destroy() }` plus the pure
+  `shouldGrabFocus({headless, embedded}) → boolean` (`!headless && embedded`).
+  An iframe **does not own the keyboard until something focuses it**: measured in Chrome against
+  `tools/embed.html`, a freshly loaded framed game received **0** of three `w` presses, and
+  `window.focus()` from inside the frame made all three arrive. `createFocusGrab` listens on the
+  window in **capture** and **passive** for `pointerover`, `pointerdown`, `touchstart` and
+  `splash:gesture`, and calls `window.focus()` on the first of them that finds
+  `document.hasFocus() === false`. Capture, because `src/splash.js` swallows the skipping press and
+  the menus `preventDefault()` theirs — the player's first two presses are the two least likely to
+  focus anything by themselves. The `hasFocus()` guard is what makes `pointerover` affordable.
+  `grab()` never throws and returns whether `focus()` was called; `destroy()` removes the listeners
+  and makes `grab()` inert. `env` injects `{window, document}` for Node tests.
 
 ### 4.4 `src/maze` (Wave 2)
 - `constants.js` — `TILE = { FLOOR:0, WALL:1 }`, `DIRS`.
@@ -1143,6 +1155,11 @@ lays out around the world band without measuring the DOM itself.
 **Focus:** losing window focus or the tab being hidden while `playing` dispatches `pause` (focus and
 pointer-lock loss excepted while Auto Explore drives — §4.10); the
 cursor is hidden only while the pointer is locked (`body.locked`).
+Inside an embed the page also has to **take** the keyboard before it can lose it:
+`createFocusGrab()` (§4.3 `focus.js`) is built when
+`shouldGrabFocus({headless: ?headless=1, embedded: window.self !== window.top})`, grabs on the
+player's arrival over the game, and grabs again on leaving fullscreen (which hands the keyboard
+back to the page around the frame). `shutdown()` destroys it.
 
 **Fullscreen** _(itch.io embed)_: browsers only honour `requestFullscreen` inside a user gesture, so
 main.js asks on the player's **first gesture of any kind** (window capture `keydown` other than
