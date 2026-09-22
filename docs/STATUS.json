@@ -1,6 +1,6 @@
 {
-  "updated": "2026-09-22T04:25:47.027Z",
-  "iteration": 31,
+  "updated": "2026-09-22T06:43:49.000Z",
+  "iteration": 32,
   "passThreshold": 8.5,
   "wave": "deep",
   "waves": {
@@ -679,7 +679,7 @@
       ]
     },
     "deep": {
-      "status": "delivered; art pass on traps, the attack animation and the dig",
+      "status": "delivered; second ten-round art pass on the traps and the attack animation",
       "notes": "ARCHITECTURE.md §4.13. Seven New Descent additions: remains persist for the floor; carrion from L3; the Gorger (hunts other creatures, derived.dread, BUSY_WAKE_TILES so a feeding one can be watched); the Pilferer (steals the torch, corridor-runner flight, light falls to 20%); the pickaxe (dig action, R / LT / PICK); spiked walls (speed-gated damage through the shared hurtPlayer); secret chambers (cracked seals over dead-end branches, two sword blows, loot inside). Classic Descent byte-identical: main.js adds params.deep only in combat, and the sim gates every new call on the mode. New files: src/maze/deep.js, src/state/deep.js, src/state/foes.js, src/state/combat-prims.js, src/deep-fx.js, src/renderer/wallfx.js + creature-*.js + carried-flame.js + pickaxe.js + sword.js, src/ui/audio/dread.js + cues-deep.js, tools/shot-deep.mjs.",
       "builders": "input, renderer and ui+audio built in isolated worktrees (gauntlet-style); renderer and ui+audio were cut off mid-run by the session rate limit and were finished and merged by the integrator.",
       "tests": {
@@ -717,7 +717,40 @@
         "The Gorger reads as a hunched dome: its hind legs sit at z=-9 and are hidden by the mass in front of them from every front view, so it has no visible means of locomotion. Not measured yet.",
         "The pickaxe pickup is partly occluded by its chamber flask in pickaxe-item; inView tests wall occlusion only, not sprite occlusion.",
         "The sword smear now tracks the blade but still reads as steam rather than as a cut arc; its path is the tip path, not the edge sweep."
-      ]
+      ],
+      "artPass2": {
+        "what": "Ten rounds of the gameplay-art loop over the Deep wave's features and the player's swing: shoot the real game headless, name two improvements per feature off the picture, turn each into a number BEFORE fixing it, watch the gate go red, fix, mutation-check, re-shoot under a new tag.",
+        "before": "logs/deep-r1",
+        "after": "logs/deep-r10",
+        "rounds": [
+          "R1 spiked walls: the socket bruise completed the masonry’s own mortar course into a rail (temple 0 -> 55 of 58 texels); every spike leaned by the same 5 texels (spread 0.0, correlation 0.00). Sockets alternate, and lean and length now grow with distance off the tile centre.",
+          "R2 attack: yaw was swinging the rolled blade’s LENGTH out of the screen plane — 46 texels guard-to-point at the wind peak, 28 at the frame that connects (39% of the drawn steel), and the cut was the dimmest part of the swing (60-64 against 68 at rest). Spin about the blade’s own axis instead; 44.5-46.7 on every pose, cut luma 74-75.",
+          "R3 spiked walls: the iron averaged DARKER than the stone it is driven through on four of seven tilesets (keep 51 vs 57, temple 54 vs 67), and the whole tile carried 14 texels at the ramp’s brightest step — one per point. Re-banded; 73-89 against 31-67, 34 glint texels.",
+          "R4 spiked walls: the bite left no mark at the contact point. Blood thrown back off the wall; src/deep-fx.js got its first test file, and npm test got a glob that can see it (55 -> 56 files).",
+          "R5 pickaxe: 87% of its steel was the outline or the ramp’s top two steps, and it carried 75-83 texels above luma 200 against the sword’s 38-57. The floor pickup now has its own two steel materials, because the icon’s legibility gate and the held tool’s brightness gate were trading.",
+          "R6 pilferer: the stolen torch stood 0.211 world tiles against a wall sconce’s 0.375. FLAME_ART.scale 0.5 -> 0.9.",
+          "R7 spiked walls: 55% of a spike’s steel at the ramp’s two darkest steps and ZERO at its middle — a pale stripe welded to a black one. Five bands, outline on the shadow flank only, fatter iron.",
+          "R8 attack: the streak was stroked along the chord between the tip’s ends, missing the arc by 11.6 and 14.7 card texels on the two frames it exists for. It walks the tip polyline now.",
+          "R9 attack: the streak was thicker (2.6 texels) and brighter (luma 218 vs the sword’s 86) than the blade. Round dabs, 1.3 texels, luma 110, and 64 steps so a ribbon still joins up.",
+          "R10 harness: the strike shot is named \"carrying the smear\" and had never asserted one. renderStats() reports the smear’s pixel count and the shot fails without it (mutation-checked)."
+        ],
+        "rejectedByMeasurement": [
+          "the hurt flash washes out the spikes — it RAISES local contrast there (sd 25.4 -> 36.5)",
+          "the dungeon does not darken when the torch is stolen — the world band falls 48.1 -> 27.6",
+          "the dig’s dust is drawn from the gem palette — the cyan plume is a gem lying on the chamber floor",
+          "two spikes merge into one 14-texel shape on keep — an artefact of running the blob finder over real masonry; the flat wall gives fourteen separate spikes, widest ten, on every seed"
+        ],
+        "gateCorrections": [
+          "the shadow assertions counted 498 seam and 120 feather texels as cast shadow, and a per-spike window counted the NEIGHBOUR’s shadow",
+          "the flat test wall was the palette’s near-black, where no darkening step moves — so the wall the shadow gates measured had no shadow on it",
+          "the splay gate measured real tilesets, where glacier’s ice is drawn from steel-ramp colours and a perfect splay scored 0.13",
+          "the glint gate counted the ramp’s top TWO steps, which the shaft’s lit flank already satisfies — deleting the tip cluster survived it",
+          "the smear-travel test read each frame’s rightmost changed pixel, which is the sword’s once the follow-through reaches the card edge",
+          "the pickaxe brightness gate averaged the whole card, which is mostly the ash haft",
+          "a flame-size comparison in a rendered scene measured how far a sconce’s LIGHT reaches (96334 px) rather than how big its fire is"
+        ],
+        "mutants": "18 run across the six touched modules, 18 killed; one gate (two spikes drawn as one) was kept only after a hand-built mutant proved it fires where nothing else does."
+      }
     }
   },
   "modules": {

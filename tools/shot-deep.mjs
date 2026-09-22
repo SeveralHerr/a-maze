@@ -677,12 +677,24 @@ try {
       return { ...S.inView(e.x, e.y, 3), phase: window.__stg.why };
     }, 320, () => {
       const g = window.__game;
-      const drawn = g.renderStats().weapon;
+      const stats = g.renderStats();
+      const drawn = stats.weapon;
       const atk = g.state().attack;
       window.__stage.unpin();
       // The pose has to be on the screen, and the machine has to still be in the phase the shot is
       // named for — a -1 means the sword never reached the framebuffer at all.
-      return { ok: drawn >= 0 && atk.st === window.__stg.st, poseDrawn: drawn, st: atk.st };
+      //
+      // …and the STRIKE shot is named "carrying the smear", so it has to contain one. It never
+      // asked: two rounds of work went into that streak — the arc it follows, its thickness, its
+      // value against the blade — while the only shot of it could not have told a trail from no
+      // trail at all. A shot named for a thing is not a shot of it.
+      const wantSmear = window.__stg.st === 2;
+      return {
+        ok: drawn >= 0 && atk.st === window.__stg.st && (!wantSmear || stats.smear > 0),
+        poseDrawn: drawn,
+        st: atk.st,
+        smear: stats.smear,
+      };
     });
     // Reset the sword between phases so the next pin starts from a known state.
     await page.evaluate(() => {

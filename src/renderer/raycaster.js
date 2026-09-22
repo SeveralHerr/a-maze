@@ -1001,6 +1001,7 @@ function tnoise(t, seed) {
  * @property {number} particles  particles drawn last frame
  * @property {number} frames     frames rendered since construction
  * @property {number} weapon     first-person sword pose blitted last frame, or -1 if none was
+ * @property {number} smear      framebuffer pixels of motion streak painted last frame
  */
 
 /**
@@ -1362,7 +1363,15 @@ export function createRaycaster(canvas, options) {
     // framebuffer. A tool photographing a swing can then assert the POSE was drawn instead of
     // trusting the state machine that asked for it (CLAUDE.md, "assert the thing was DRAWN").
     weapon: -1,
+    // …and the same question about the SMEAR. `shot-deep.mjs`'s strike shot is named "the fast
+    // frames, carrying the smear" and had never once asked whether a smear reached the frame: two
+    // rounds of work went into that streak — its path, its thickness, its value — with nothing in
+    // the harness able to tell a trail from no trail at all.
+    smear: 0,
   };
+
+  /** Framebuffer pixels the motion streak painted this frame; reported through `stats()`. */
+  let smearPixels = 0;
 
   /** Live object handed out once; mutated by `resize` so holders always see the truth. */
   const internalSize = { w: 0, h: 0 };
@@ -3352,6 +3361,7 @@ export function createRaycaster(canvas, options) {
           const dx = x - px;
           if (dx * dx + dy2 > r2) continue;
           buf[row + x] = colour;
+          smearPixels++;
         }
       }
     }
@@ -3535,7 +3545,9 @@ export function createRaycaster(canvas, options) {
     partCam.invDet = 1 / (planeX * dirY - dirX * planeY);
     partCam.horizon = horizon;
     const partsDrawn = particles.draw(buf, width, height, zbuf, partCam);
+    smearPixels = 0;
     statsObj.weapon = combat !== null ? renderWeapon(view) : -1;
+    statsObj.smear = smearPixels;
 
     const flash = view.flash;
     if (flash && flash.a > 0.004) {

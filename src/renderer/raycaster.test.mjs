@@ -1882,6 +1882,7 @@ test('combat: the motion streak follows the arc the point took, not the chord ac
   /** @type {any} */ (view).weapon = { st: 3, frame, phase: 0.9, kick: 0, sweep: 0, sweepBack: 0 };
   rc.render(view);
   const noSmear = read().slice();
+  assert.equal(rc.stats().smear, 0, 'a sword at rest reports no smear');
   /** @type {any} */ (view).weapon = { st: 2, frame, phase: 0.9, kick: 0, sweep: 0, sweepBack: 0 };
   rc.render(view);
   const withSmear = read();
@@ -1982,6 +1983,8 @@ test('combat: the motion streak is thinner and dimmer than the blade that made i
     swordL += lum(noSmear[i]);
   }
   assert.ok(streakN > 80 && swordN > 800, `too little drawn to compare (streak ${streakN}, sword ${swordN})`);
+  // …and the renderer says so too, which is the number `shot-deep.mjs` photographs the swing by.
+  assert.ok(rc.stats().smear > 80, `the renderer reports ${rc.stats().smear} pixels of smear`);
 
   // Thickness: the area it covers over the length of the path it is stroked along. The streak is
   // half-stippled, so the pixels it paints are half of the region it covers.
