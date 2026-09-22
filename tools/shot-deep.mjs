@@ -154,6 +154,35 @@ function installStage() {
       }
       return { tile: 0, d: reach };
     },
+    /**
+     * Hold the sword at one point of its swing for as long as the shutter needs.
+     *
+     * A swing is 0.44 s end to end and the STRIKE is 0.08 s of that — four frames. Setting
+     * `state.attack` and then screenshotting photographs whatever pose the sim had moved on to by
+     * the time the capture landed, which is the recovery every time. This re-pins the phase on
+     * every animation frame instead, so the pose on screen is the pose the shot is named for.
+     * The strike window never resolves while pinned, which is correct for a pose photograph: the
+     * subject is the animation, and `renderStats().weapon` says which pose actually reached the
+     * framebuffer.
+     */
+    pin(st, t) {
+      S.unpin();
+      const tick = () => {
+        const a2 = S.st().attack;
+        if (a2) {
+          a2.st = st;
+          a2.t = t;
+          a2.buffer = 0;
+        }
+        S._pin = requestAnimationFrame(tick);
+      };
+      S._pin = requestAnimationFrame(tick);
+    },
+    unpin() {
+      if (S._pin) cancelAnimationFrame(S._pin);
+      S._pin = 0;
+    },
+    _pin: 0,
     DX,
     DY,
   };
@@ -443,6 +472,53 @@ try {
     const look = S.lookingAt(4);
     return { ok: look.tile === 3, ...look };
   });
+
+  // 8 ── The player's own swing (§4.11), one shot per phase of the attack state machine.
+  //
+  // `S.pin` holds each phase across the shutter; the subject check is `renderStats().weapon` — the
+  // pose the raycaster actually BLITTED on the last frame, not the pose the state machine asked
+  // for. A sword shot that only reads `state.attack` is a photograph of an intention.
+  for (const [name, st, t, why] of [
+    ['attack-windup', 1, 0.075, 'wind-up: the telegraph, blade drawn back'],
+    ['attack-strike', 2, 0.045, 'strike: the fast frames, carrying the smear'],
+    ['attack-recover', 3, 0.09, 'recover: settling back to rest'],
+  ]) {
+    // The stage function is serialised into the page, so the phase travels through a global.
+    await page.evaluate((v) => {
+      window.__stg = v;
+    }, { st, t, why });
+    await shot(page, name, '8 attack animation', () => {
+      const S = window.__stage;
+      S.steady();
+      S.clear();
+      const c = S.corridor(6);
+      const a = Math.atan2(S.DY[c.d], S.DX[c.d]);
+      S.place(c.x + 0.5, c.y + 0.5, a);
+      // Something to cut: a crawler just inside the sword's 1.55-tile reach, held still.
+      const e = S.summon(0, 'crawler', c.x + 0.5 + S.DX[c.d] * 1.35, c.y + 0.5 + S.DY[c.d] * 1.35, 9999, { st: 1, awake: true, cool: 99, angle: a + Math.PI });
+      window.__game.state().run.iframes = 5;
+      S.pin(window.__stg.st, window.__stg.t);
+      return { ...S.inView(e.x, e.y, 3), phase: window.__stg.why };
+    }, 320, () => {
+      const g = window.__game;
+      const drawn = g.renderStats().weapon;
+      const atk = g.state().attack;
+      window.__stage.unpin();
+      // The pose has to be on the screen, and the machine has to still be in the phase the shot is
+      // named for — a -1 means the sword never reached the framebuffer at all.
+      return { ok: drawn >= 0 && atk.st === window.__stg.st, poseDrawn: drawn, st: atk.st };
+    });
+    // Reset the sword between phases so the next pin starts from a known state.
+    await page.evaluate(() => {
+      window.__stage.unpin();
+      const a2 = window.__game.state().attack;
+      if (a2) {
+        a2.st = 0;
+        a2.t = 0;
+        a2.buffer = 0;
+      }
+    });
+  }
 
   // 7a ── A secret chamber's seal: the cracked wall, as the floor generated it.
   let sealIdx = -1;

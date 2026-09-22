@@ -971,6 +971,7 @@ function tnoise(t, seed) {
  * @property {number} lights     wall torches used as point lights last frame
  * @property {number} particles  particles drawn last frame
  * @property {number} frames     frames rendered since construction
+ * @property {number} weapon     first-person sword pose blitted last frame, or -1 if none was
  */
 
 /**
@@ -1320,6 +1321,10 @@ export function createRaycaster(canvas, options) {
     lights: 0,
     particles: 0,
     frames: 0,
+    // The first-person sword pose actually blitted last frame, or -1 when no sword reached the
+    // framebuffer. A tool photographing a swing can then assert the POSE was drawn instead of
+    // trusting the state machine that asked for it (CLAUDE.md, "assert the thing was DRAWN").
+    weapon: -1,
   };
 
   /** Live object handed out once; mutated by `resize` so holders always see the truth. */
@@ -3107,14 +3112,14 @@ export function createRaycaster(canvas, options) {
    * the same pixel grid as the walls behind it; at 240 rows that is 3×, and the card is anchored to
    * the bottom-right corner so the grip runs off the screen exactly as a held weapon should.
    * @param {RenderView} view
-   * @returns {number} 1 when it drew, 0 otherwise
+   * @returns {number} the pose index it blitted, or -1 when no sword reached the framebuffer
    */
   function renderWeapon(view) {
-    if (combat === null) return 0;
+    if (combat === null) return -1;
     const weapon = /** @type {any} */ (view).weapon;
-    if (!weapon) return 0;
+    if (!weapon) return -1;
     const frames = combat.sword;
-    if (!frames || frames.length === 0) return 0;
+    if (!frames || frames.length === 0) return -1;
     let fi = weapon.frame | 0;
     if (fi < 0) fi = 0;
     else if (fi >= frames.length) fi = frames.length - 1;
@@ -3175,7 +3180,7 @@ export function createRaycaster(canvas, options) {
         pi += width;
       }
     }
-    return 1;
+    return fi;
   }
 
   /**
@@ -3412,7 +3417,7 @@ export function createRaycaster(canvas, options) {
     partCam.invDet = 1 / (planeX * dirY - dirX * planeY);
     partCam.horizon = horizon;
     const partsDrawn = particles.draw(buf, width, height, zbuf, partCam);
-    if (combat !== null) renderWeapon(view);
+    statsObj.weapon = combat !== null ? renderWeapon(view) : -1;
 
     const flash = view.flash;
     if (flash && flash.a > 0.004) {

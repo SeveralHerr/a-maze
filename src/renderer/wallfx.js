@@ -77,19 +77,41 @@ function luma(i) {
  * @returns {Uint8Array}
  */
 function toneTable(k) {
+  return tintTable(k, k, k);
+}
+
+/**
+ * The same table, with a scale per channel, so an effect can WARM or cool a surface as well as
+ * darken it. `toneTable(k)` is this with the three scales equal.
+ *
+ * Rust is the reason it exists: a rust stain on sandstone is not sandstone one step darker, it is
+ * sandstone pulled toward orange, and a purely-darker table produced a grey smudge that read as
+ * more shadow. The luma-direction filter uses the MEAN scale, so a warm-dark tint still refuses to
+ * pick a lighter colour than it started from.
+ * @param {number} kr @param {number} kg @param {number} kb per-channel RGB scales
+ * @returns {Uint8Array}
+ */
+function tintTable(kr, kg, kb) {
+  const k = (kr + kg + kb) / 3;
+  // A pure tone step must stay monotone — `shade` over `dark` over `deep` is what gives a crack its
+  // depth, and a step that could pick a LIGHTER colour would flatten it. A hue shift must not: rust
+  // over an already-shadowed texel has nowhere darker to go, so a strictly-darker rule made it a
+  // no-op and every stain that landed in a spike's shadow silently vanished. A tint may therefore
+  // hold its luma; it still may not brighten.
+  const monotone = kr === kg && kg === kb;
   const lut = new Uint8Array(256);
   for (let src = 0; src < 256; src++) {
     const from = src > 0 && src < PALETTE_SIZE ? src : 1;
-    const r = Math.min(255, PALETTE_RGB[from * 3] * k);
-    const g = Math.min(255, PALETTE_RGB[from * 3 + 1] * k);
-    const b = Math.min(255, PALETTE_RGB[from * 3 + 2] * k);
+    const r = Math.min(255, PALETTE_RGB[from * 3] * kr);
+    const g = Math.min(255, PALETTE_RGB[from * 3 + 1] * kg);
+    const b = Math.min(255, PALETTE_RGB[from * 3 + 2] * kb);
     const l0 = luma(from);
     let best = from;
     let bestD = Infinity;
     for (let i = 1; i < PALETTE_SIZE; i++) {
       if (PALETTE_GLOW[i] === 1) continue;
       const l = luma(i);
-      if (k < 1 ? l >= l0 : l <= l0) continue;
+      if (k < 1 ? l > (monotone ? l0 - 1 : l0 * 1.02) : l <= l0) continue;
       const dr = r - PALETTE_RGB[i * 3];
       const dg = g - PALETTE_RGB[i * 3 + 1];
       const db = b - PALETTE_RGB[i * 3 + 2];
@@ -105,11 +127,11 @@ function toneTable(k) {
 }
 
 /** Built once, on first use: the four tone steps every effect shares. */
-/** @type {{shade:Uint8Array, dark:Uint8Array, deep:Uint8Array, lip:Uint8Array}|null} */
+/** @type {{shade:Uint8Array, dark:Uint8Array, deep:Uint8Array, lip:Uint8Array, rust:Uint8Array}|null} */
 let tones = null;
 
 /**
- * @returns {{shade:Uint8Array, dark:Uint8Array, deep:Uint8Array, lip:Uint8Array}}
+ * @returns {{shade:Uint8Array, dark:Uint8Array, deep:Uint8Array, lip:Uint8Array, rust:Uint8Array}}
  */
 function toneTables() {
   if (tones === null) {
@@ -118,6 +140,7 @@ function toneTables() {
       dark: toneTable(0.5), // inside the fracture
       deep: toneTable(0.25), // the bottom of it, and a knocked-out pit
       lip: toneTable(1.3), // the lit edge on the far side, which is what gives the crack depth
+      rust: tintTable(0.82, 0.46, 0.26), // the stain wet iron leaves running down the stone
     };
   }
   return tones;
@@ -298,75 +321,193 @@ function paintPits(field, pits, seed) {
   }
 }
 
-// ─── Spikes ──────────────────────────────────────────────────────────────────────────────────
-
-/** Rows of cones: texel row of each row's base line. Three courses of them up the wall. */
-const SPIKE_ROWS = Object.freeze([20, 41, 62]);
-
-/** A cone's height and half-width at its base, texels. A true triangle: the point is one texel. */
-const SPIKE_H = 17;
-const SPIKE_HALF = 4.4;
+// ─── Spikes ─────────────────────────────────────────────────────────────────
 
 /**
- * Paint one steel cone, tip up, lit from the upper left: a bright streak down the lit flank, a dark
- * underside, a one-texel dark outline so it separates from the masonry at corridor distance, and
- * the shadow it throws down-right onto the stone — which is what lifts it off the wall.
+ * ## Why a spike is a SQUAT triangle with a long shadow
  *
- * The first pass grew from a half-texel *neck*, and a shape with a neck and shoulders is a bottle:
- * at sheet scale the wall read as a wine rack. A spike is a triangle whose sides are straight all
- * the way to a single texel.
- * @param {Uint8Array} out
- * @param {Uint8Array} shadow tone table for the cast shadow
- * @param {number} cx base centre, texels
- * @param {number} baseY texel row of the base
+ * The first pass painted tall thin cones standing tip-UP on a full-width iron strap. Every texel of
+ * it was defensible on its own and the whole read as **bottles on a shelf** — the wine rack its own
+ * comment set out to avoid, arrived at from the other direction. Two things did it:
+ *
+ * - **A tall thin triangle is a thing lying FLAT on the wall.** A spike that points out of the wall
+ *   at the player is foreshortened, so it projects SHORT and WIDE. Height over width is the whole
+ *   difference between "driven through the stone at me" and "propped against it".
+ * - **A continuous horizontal bar is a shelf**, whatever stands on it. The bar is gone; each spike
+ *   now sits in its own short collar, and what ties a course together is the rhythm, not a rail.
+ *
+ * The third cue is the one a flat texture cannot do without: a **long cast shadow, offset**. A
+ * shadow tight under an object says the object is touching the surface; a shadow thrown several
+ * texels down and to the side says it stands off it. That, plus the rust the iron bleeds into the
+ * stone below each socket, is what makes 64×64 texels of masonry read as a trap.
+ *
+ * `wallfx.test.mjs` asserts all three as measurements over every tileset — no shelf, a silhouette no
+ * taller than 1.35× its width, and shadow behind the steel — because "it looks like a wine rack" is
+ * a judgement about a shape, and a shape can be measured.
+ */
+
+/** Courses of spikes up the wall, and spikes per course (the odd courses carry one less, offset). */
+const SPIKE_COURSES = 4;
+const SPIKE_PER_COURSE = 5;
+
+/**
+ * A spike's length, its half-width where it leaves the stone, and how far its point is thrown to
+ * the side over that length — all in texels.
+ *
+ * ## Why it is CANTED
+ * Three passes drew spikes on a vertical axis, and all three read as vessels: bottles, then
+ * funnels, then bells. That is not a coincidence about shading. A shape that is symmetric about a
+ * vertical axis and sits on a horizontal surface is how every container ever drawn is drawn, and
+ * the eye reaches for that reading before it reaches for "weapon". Cant the axis and the reading is
+ * simply unavailable — nothing pours out of a spike leaning 20° off plumb, and iron driven through
+ * stone at an angle is exactly what a spiked wall is.
+ */
+const SPIKE_H = 10;
+const SPIKE_HALF = 2.7;
+const SPIKE_TILT = 5;
+
+/** How far the cast shadow is thrown, texels — right and down, away from the upper-left key light. */
+const SHADOW_DX = 4;
+const SHADOW_DY = 3;
+
+/**
+ * One spike's geometry, drawn once into the three passes below.
+ * @typedef {{cx:number, topY:number, len:number, tipY:number, rustLen:number}} Spike
+ */
+
+/**
+ * Centre of a spike's shaft at row y: the axis leans right as it comes down out of the wall.
+ * @param {Spike} k @param {number} y
+ * @returns {number}
+ */
+function axisAt(k, y) {
+  return k.cx + ((y - k.topY) / k.len) * SPIKE_TILT;
+}
+
+/**
+ * Half-width of a spike's shaft at row y: `SPIKE_HALF` at the socket, 0 at the point.
+ * @param {Spike} k @param {number} y
+ * @returns {number}
+ */
+function halfAt(k, y) {
+  return ((k.tipY - y) / k.len) * SPIKE_HALF;
+}
+
+/**
+ * Pass 1 — the rust each socket bleeds down the stone.
+ *
+ * It falls PLUMB from the socket while the shaft leans away from it, so the stain and the metal are
+ * two different lines and neither can be mistaken for the other. Warm, because a grey stain on grey
+ * stone is what let the first spiked wall read as clean display metal.
+ * @param {Uint8Array} out @param {Uint8Array} rust tone table
+ * @param {Spike} k
  * @returns {void}
  */
-function paintCone(out, shadow, cx, baseY) {
-  const steel = RAMPS.steel;
-  const top = steel.length - 1;
-  const outline = steel[0];
-  // Cast shadow first, so the cone paints over its own.
-  for (let k = 3; k <= SPIKE_H; k++) {
-    const y = baseY - SPIKE_H + k + 1;
-    if (y < 0 || y >= S) continue;
-    const half = (k / SPIKE_H) * SPIKE_HALF;
-    for (let x = Math.round(cx + 2); x <= Math.round(cx + 3 + half); x++) {
+function paintRust(out, rust, k) {
+  for (let step = 1; step <= k.rustLen; step++) {
+    const y = k.topY + step;
+    if (y >= S) continue;
+    // The streak leaves the socket's left shoulder and DRIFTS further left as it runs, away from a
+    // shaft that is leaning the other way. Run straight down it was simply under the metal: four of
+    // every five texels were painted over by the shaft and the stain never reached the screen.
+    const mid = k.cx - SPIKE_HALF - 0.5 - step * 0.22;
+    // Wet at the socket, a streak further down: corrosion pools where the iron pierces the stone
+    // and only runs from there. A stain of even width reads as a painted line.
+    const halfW = step <= 3 ? 2 : 1;
+    for (let x = Math.round(mid - halfW); x <= Math.round(mid + halfW); x++) {
       if (x < X_MIN || x > X_MAX) continue;
-      out[(y << 6) | x] = shadow[out[(y << 6) | x]];
-    }
-  }
-  for (let k = -1; k <= SPIKE_H; k++) {
-    const y = baseY - SPIKE_H + k;
-    if (y < 0 || y >= S) continue;
-    const t = Math.max(0, k) / SPIKE_H; // 0 at the tip → 1 at the base
-    const half = t * SPIKE_HALF;
-    const from = Math.round(cx - half);
-    const to = Math.round(cx + half);
-    for (let x = from - 1; x <= to + 1; x++) {
-      if (x < X_MIN || x > X_MAX) continue;
+      if (((x + y) & 1) === 0 && step > 3) continue; // thinning dither
       const i = (y << 6) | x;
-      if (k < 0 || x < from || x > to) {
-        out[i] = outline;
-        continue;
-      }
-      const u = to === from ? -0.3 : ((x - from) / (to - from)) * 2 - 1; // −1 lit flank … +1 underside
-      let step;
-      if (u < -0.62) step = top - 2; // the flank turning away on the lit side
-      else if (u < -0.12) step = top - 1; // the lit face
-      else if (u < 0.3) step = 3; // the turn of the cone
-      else step = 2; // the underside: dark, but still METAL — at 1 it sank into the wall behind it
-      out[i] = steel[step];
-    }
-    // The glint: one texel wide, down the upper two thirds of the lit face, and the point itself.
-    if (k >= 0 && t < 0.7) {
-      const gx = Math.round(cx - half * 0.35);
-      if (gx >= X_MIN && gx <= X_MAX) out[(y << 6) | gx] = steel[top];
+      out[i] = rust[out[i]];
     }
   }
 }
 
 /**
+ * Pass 2 — the shadow each spike throws on the stone, and the bruise around its socket.
+ *
+ * Offset down and right, away from the upper-left key light every effect in this file shares. A
+ * shadow tight under an object says the object is TOUCHING the surface; a displaced one says it
+ * stands off it, and standing off it is the whole claim a flat texture has to make here.
+ * @param {Uint8Array} out
+ * @param {{dark:Uint8Array, deep:Uint8Array, shade:Uint8Array}} t
+ * @param {Spike} k
+ * @returns {void}
+ */
+function paintSpikeShadow(out, t, k) {
+  for (let y = k.topY; y <= k.tipY; y++) {
+    const sy = y + SHADOW_DY;
+    if (sy < 0 || sy >= S) continue;
+    const ax = axisAt(k, y);
+    const half = halfAt(k, y);
+    for (let x = Math.round(ax - half - 1); x <= Math.round(ax + half + 1); x++) {
+      const sx = x + SHADOW_DX;
+      if (sx < X_MIN || sx > X_MAX) continue;
+      const i = (sy << 6) | sx;
+      const core = x >= Math.round(ax - half) && x <= Math.round(ax + half);
+      out[i] = core ? t.dark[out[i]] : t.shade[out[i]];
+    }
+  }
+  // The stone knocked about where the iron went through.
+  for (let x = Math.round(k.cx - SPIKE_HALF - 1); x <= Math.round(k.cx + SPIKE_HALF + 1); x++) {
+    if (x < X_MIN || x > X_MAX || k.topY - 1 < 0) continue;
+    const i = ((k.topY - 1) << 6) | x;
+    out[i] = t.deep[out[i]];
+  }
+}
+
+/**
+ * Pass 3 — the metal itself: the socket's dark collar row, the shaft, and the point.
+ *
+ * Three value steps across the shaft, and the LIT one is the ramp's hilite rather than its palest
+ * step: at steel[5] against steel[1] the two flanks were so far apart that they stopped reading as
+ * one object — what reached the screen was a white slash beside a dark cup.
+ * @param {Uint8Array} out
+ * @param {Spike} k
+ * @returns {void}
+ */
+function paintShaft(out, k) {
+  const steel = RAMPS.steel;
+  const outline = steel[0];
+  // A row of dark metal at the socket — a row, never a rail. A bar across the tile is a shelf
+  // whatever stands on it, and that is exactly what the first pass drew.
+  for (let x = Math.round(k.cx - SPIKE_HALF); x <= Math.round(k.cx + SPIKE_HALF); x++) {
+    if (x < X_MIN || x > X_MAX || k.topY < 0 || k.topY >= S) continue;
+    out[(k.topY << 6) | x] = steel[1];
+  }
+  for (let y = k.topY; y <= k.tipY; y++) {
+    if (y < 0 || y >= S) continue;
+    const ax = axisAt(k, y);
+    const half = halfAt(k, y);
+    const from = Math.round(ax - half);
+    const to = Math.round(ax + half);
+    for (let x = from - 1; x <= to + 1; x++) {
+      if (x < X_MIN || x > X_MAX) continue;
+      const i = (y << 6) | x;
+      if (x < from || x > to) {
+        if (y > k.topY) out[i] = outline;
+        continue;
+      }
+      const u = to === from ? 0 : ((x - from) / (to - from)) * 2 - 1; // −1 lit … +1 turning away
+      out[i] = steel[u < -0.3 ? 4 : u < 0.35 ? 2 : 1];
+    }
+  }
+  // The point: the one texel of the wall drawn at the ramp's brightest step, so the eye finds the
+  // business end first, and a texel of outline past it so it ends on something.
+  const px = Math.round(axisAt(k, k.tipY));
+  if (px >= X_MIN && px <= X_MAX) {
+    if (k.tipY >= 0 && k.tipY < S) out[(k.tipY << 6) | px] = steel[6];
+    if (k.tipY + 1 < S) out[((k.tipY + 1) << 6) | px] = outline;
+  }
+}
+
+/**
  * Paint the spiked wall over a copy of the masonry.
+ *
+ * Three passes over the whole FIELD, not three steps per spike: a spike's mark has to land on top
+ * of every neighbour's, not just its own. Per-spike ordering put one spike's rust under the next
+ * spike's shadow, and eighteen warm streaks reached the texture as a hundred texels of nothing in
+ * particular — which the test caught and no screenshot would have.
  * @param {Uint8Array} src
  * @param {Uint8Array} out already a copy of `src`
  * @param {number} seed
@@ -375,9 +516,9 @@ function paintCone(out, shadow, cx, baseY) {
 function paintSpikes(src, out, seed) {
   const t = toneTables();
   const rng = createRng(seed).fork('spikes');
-  const steel = RAMPS.steel;
   // The course behind the spikes goes a step darker, feathered over two columns with a checker so
-  // the untouched seam columns do not end on a hard vertical line.
+  // the untouched seam columns do not end on a hard vertical line. This is what lets a player tell
+  // a spiked tile from a plain one down a corridor, before the steel itself is resolvable.
   for (let y = 0; y < S; y++) {
     for (let x = X_MIN; x <= X_MAX; x++) {
       const edge = Math.min(x - X_MIN, X_MAX - x);
@@ -385,29 +526,41 @@ function paintSpikes(src, out, seed) {
       out[(y << 6) | x] = t.shade[src[(y << 6) | x]];
     }
   }
-  for (let r = 0; r < SPIKE_ROWS.length; r++) {
-    const baseY = SPIKE_ROWS[r];
-    // Alternate rows are offset half a pitch, so the wall reads as a field of spikes, not a grid.
+
+  /** @type {Spike[]} */
+  const field = [];
+  const pitchY = (S - SPIKE_H - 6) / (SPIKE_COURSES - 1);
+  const pitchX = (X_MAX - X_MIN - 2 * SPIKE_HALF - SPIKE_TILT - 2) / (SPIKE_PER_COURSE - 1);
+  for (let r = 0; r < SPIKE_COURSES; r++) {
+    // Alternate courses are offset half a pitch and carry one spike fewer, so the wall reads as a
+    // FIELD of spikes rather than as a grid — a grid is a fence, and a fence is something you
+    // stand behind.
     const odd = (r & 1) === 1;
-    const count = odd ? 4 : 5;
-    const pitch = (X_MAX - X_MIN - 2 * SPIKE_HALF - 2) / 4;
-    const first = X_MIN + SPIKE_HALF + 1 + (odd ? pitch * 0.5 : 0);
-    // The iron strap the cones are set in: what says "fitted here on purpose" rather than "grew".
-    for (let x = X_MIN; x <= X_MAX; x++) {
-      for (let dy = 0; dy < 2; dy++) {
-        const y = baseY + dy;
-        if (y >= S) continue;
-        out[(y << 6) | x] = dy === 0 ? steel[3] : steel[0];
-      }
-    }
-    for (let k = 0; k < count; k++) {
-      const cx = first + k * pitch + rng.range(-0.5, 0.5);
-      paintCone(out, t.dark, cx, baseY);
-      // A rivet between cones.
-      const rx = Math.round(cx + pitch * 0.5);
-      if (k < count - 1 && rx >= X_MIN && rx <= X_MAX) out[(baseY << 6) | rx] = steel[5];
+    const count = odd ? SPIKE_PER_COURSE - 1 : SPIKE_PER_COURSE;
+    const first = X_MIN + SPIKE_HALF + 2 + (odd ? pitchX * 0.5 : 0);
+    const topY = Math.round(2 + r * pitchY);
+    for (let i = 0; i < count; i++) {
+      // A course of identical spikes is wallpaper. Lengths vary by a third, so some are stubs and
+      // some are the ones that reach you.
+      // …but never long enough to reach the course below: two courses that touch merge into one
+      // 15x30 steel shape, which is a bar, not a spike (the test says so in those words).
+      const len = SPIKE_H - 2 + rng.int(5);
+      field.push({
+        cx: first + i * pitchX + rng.range(-0.4, 0.4),
+        topY,
+        len,
+        tipY: topY + len,
+        rustLen: 7 + rng.int(5),
+      });
     }
   }
+  // Shadow, then stain, then metal. The stain goes on TOP of the shadows on purpose: a shadow cast
+  // over a stain is what happens in the world, but at 64 texels it simply deletes it — more than
+  // half of every streak fell inside a neighbour's shadow, and the wall lost the one mark that says
+  // this iron is old and wet rather than on display. Read the other way round, the stain is fresh.
+  for (const k of field) paintSpikeShadow(out, t, k);
+  for (const k of field) paintRust(out, t.rust, k);
+  for (const k of field) paintShaft(out, k);
 }
 
 // ─── Public surface ──────────────────────────────────────────────────────────────────────────

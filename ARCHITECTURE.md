@@ -716,7 +716,10 @@ reaches `#overlay` and both pointer lock and the virtual stick die silently.
   Bayer dither: one array lookup per pixel. Zero allocations per frame; `stats()` and
   `internalSize` are reused objects. Never throws: a missing context, a null maze or a NaN time
   degrade to a fog-filled frame.
-  `RenderStats = {ms, msAvg, w, h, dpr, sprites, lights, particles, frames}`.
+  `RenderStats = {ms, msAvg, w, h, dpr, sprites, lights, particles, frames, weapon}`.
+  `weapon` is the first-person sword pose actually blitted last frame, or **-1** when the sword
+  was not drawn — so a tool can assert the pose reached the framebuffer rather than only that
+  the state machine claimed it (CLAUDE.md: assert the thing was DRAWN).
   **Render budget — stated for the mid-tier device, not only the desktop.** On the 128×128 cap
   level, with ~820 items and ~1 300 torches live: **world render p99 ≤ 33 ms and average ≤ 12 ms at
   a 4× CPU throttle**, alongside the desktop budget of full render callback < 8 ms average and

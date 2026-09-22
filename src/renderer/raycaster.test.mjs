@@ -26,7 +26,7 @@ import { createRaycaster } from './raycaster.js';
 import { createTextures } from './textures.js';
 import { C } from './palette.js';
 import { POSES, PREVIEW_TORCHES, buildPreviewMaze, previewItems } from './preview-scene.js';
-import { CREATURE_KINDS, ENEMY_ART, createCombatTextures } from './enemies.js';
+import { CREATURE_KINDS, ENEMY_ART, SWORD_FRAMES, createCombatTextures } from './enemies.js';
 
 /** Painting textures costs ~20 ms; every test shares one set. */
 const textures = createTextures(7);
@@ -2069,6 +2069,37 @@ test('combat: the weapon draws only when the view asks for it, and every pose is
   /** @type {any} */ (view).weapon = null;
   rc.render(view);
   assert.equal(diffCount(bare, read()), 0, 'a null weapon draws nothing at all');
+  rc.dispose();
+});
+
+test('combat: stats().weapon reports the pose that actually reached the framebuffer', () => {
+  const maze = room();
+  const { rc, read } = makeRenderer();
+  const view = makeView(maze, { player: { x: 2.5, y: 2.5, angle: 0 } });
+
+  // No combat textures installed yet: nothing to blit, and the stat must say so rather than lie
+  // about a pose. A shot harness reads this to prove the sword was DRAWN (CLAUDE.md).
+  /** @type {any} */ (view).weapon = { st: 2, frame: 5, phase: 0.5, kick: 1, sweep: 0.5 };
+  rc.render(view);
+  assert.equal(rc.stats().weapon, -1, 'no sword textures -> no pose drawn');
+
+  rc.setCombatTextures(combat);
+  for (const frame of [0, 3, 7, 13]) {
+    /** @type {any} */ (view).weapon = { st: 2, frame, phase: 0.5, kick: 1, sweep: 0.5 };
+    rc.render(view);
+    assert.equal(rc.stats().weapon, frame, `pose ${frame} is the pose reported`);
+  }
+
+  // Out-of-range poses are clamped by the blit, and the stat reports the CLAMPED pose — the one
+  // whose texels are on the screen — not the one the view asked for.
+  /** @type {any} */ (view).weapon = { st: 0, frame: 999, phase: 0, kick: 0, sweep: 0 };
+  rc.render(view);
+  assert.equal(rc.stats().weapon, SWORD_FRAMES - 1, 'a frame past the end reports the last pose');
+
+  /** @type {any} */ (view).weapon = null;
+  rc.render(view);
+  assert.equal(rc.stats().weapon, -1, 'a null weapon reports no pose');
+  assert.ok(read().length > 0);
   rc.dispose();
 });
 
