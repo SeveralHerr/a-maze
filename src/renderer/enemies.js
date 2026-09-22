@@ -64,10 +64,10 @@ import { WRAITH } from './creature-wraith.js';
 import { GORGER } from './creature-gorger.js';
 import { THIEF, THIEF_CARRY_ROW } from './creature-thief.js';
 import { FLAME_FOOT_ROW, FLAME_FRAMES, paintCarriedFlame } from './carried-flame.js';
-import { SWORD_FRAMES, paintSword } from './sword.js';
+import { SWORD_FRAMES, measureSwordTip, paintSword } from './sword.js';
 
 export { SHADOW_INDEX } from './creature-kit.js';
-export { SWORD_FRAMES, SWORD_SMEAR_FRAMES, SWORD_TIPS } from './sword.js';
+export { SWORD_FRAMES, SWORD_SMEAR_FRAMES, measureSwordTip } from './sword.js';
 export { FLAME_FRAMES } from './carried-flame.js';
 
 /** @typedef {import('./textures.js').Texture} Texture */
@@ -183,6 +183,9 @@ export const FLAME_ART = Object.freeze({ scale: 0.5, footRow: FLAME_FOOT_ROW, ca
  * @property {Texture[]} thief    the same layout — the Pilferer (§4.13)
  * @property {Texture[]} flame    `FLAME_FRAMES` frames of the stolen torch, emissive (§4.13)
  * @property {Texture[]} sword    `SWORD_FRAMES` first-person poses, idle → recover
+ * @property {{x:number,y:number}[]} tips  where each painted pose's point actually is, in card
+ *   texels — MEASURED off the frame once it exists, because the point the pose's geometry asks for
+ *   is off the card on three of them and the renderer strokes the motion smear along this path
  */
 
 // ─── Painting ────────────────────────────────────────────────────────────────────────────────
@@ -302,6 +305,7 @@ export function startCombatTextures(seed = 0xa11a2e) {
     thief: new Array(ENEMY_FRAME_COUNT),
     flame: new Array(FLAME_FRAMES),
     sword: new Array(SWORD_FRAMES),
+    tips: new Array(SWORD_FRAMES),
   };
   // One flat list of thunks, so the budget is simply "how many of these to run".
   /** @type {Array<() => void>} */
@@ -337,6 +341,9 @@ export function startCombatTextures(seed = 0xa11a2e) {
   for (let i = 0; i < SWORD_FRAMES; i++) {
     work.push(() => {
       set.sword[i] = finishStippled((st) => paintSword(i, st), false);
+      // Measured here, off the frame that was just painted — the only place both the pose and its
+      // rasterisation exist at once, and the only place the answer can be true.
+      set.tips[i] = measureSwordTip(set.sword[i].indices);
     });
   }
 

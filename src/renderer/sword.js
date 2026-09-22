@@ -284,23 +284,38 @@ export function paintSword(i, stipple) {
  * @param {number} frame
  * @returns {void}
  */
+/** The pommel's texel on the card: every pose rolls the blade about this point. */
+const SWORD_PIVOT_X = SIZE / 2;
+
 /**
- * Where the blade's TIP sits on each pose's card, in texels.
+ * Where a painted pose's point actually is: the drawn texel furthest from the pommel.
  *
- * Published so the renderer can draw the motion smear in **screen space**, by stroking between the
- * tips of the poses the swing has just passed through, instead of every sprite carrying a baked
- * one. Three baked versions failed the same way — as an object rather than as motion: a per-texel
- * hash under the renderer's half-stipple was white noise, a solid swept band was a slab that
- * detached from the sword, and a tapered wedge was a smudge stuck near the point. A smear is the
- * path the tip actually took, and only the renderer knows how far along that path this frame is.
- * @type {ReadonlyArray<{x:number, y:number}>}
+ * Measured off the RASTERISED frame, not solved from the pose's model. The two disagree, and by a
+ * lot: the model puts the point of poses 7–9 at x −6 to −12, which is **off the left edge of the
+ * 64-texel card**, so the art has the blade clipped there and its real point sits at x 4–8. The
+ * renderer strokes the motion smear along this path, so a 16-texel error is a 48-pixel one on
+ * screen — and that is precisely what made the trail read as a white cloud floating beside the
+ * sword instead of a streak coming off its point. A tip solved from geometry the card then crops is
+ * a number about a sword that was never drawn.
+ * @param {Uint8Array} indices a painted 64×64 pose
+ * @returns {{x:number, y:number}}
  */
-export const SWORD_TIPS = Object.freeze(
-  Array.from({ length: SWORD_FRAMES }, (_, i) => {
-    const pose = swordPose(i);
-    return Object.freeze({
-      x: SIZE / 2 + pose.dx - Math.sin(pose.roll) * SWORD_REACH,
-      y: SWORD_ORIGIN_ROW - pose.dy - Math.cos(pose.roll) * SWORD_REACH,
-    });
-  }),
-);
+export function measureSwordTip(indices) {
+  let bx = SWORD_PIVOT_X;
+  let by = SWORD_ORIGIN_ROW;
+  let best = -1;
+  for (let y = 0; y < SIZE; y++) {
+    for (let x = 0; x < SIZE; x++) {
+      if (indices[(y << 6) | x] === 0) continue;
+      const dx = x - SWORD_PIVOT_X;
+      const dy = y - SWORD_ORIGIN_ROW;
+      const d = dx * dx + dy * dy;
+      if (d > best) {
+        best = d;
+        bx = x;
+        by = y;
+      }
+    }
+  }
+  return { x: bx, y: by };
+}

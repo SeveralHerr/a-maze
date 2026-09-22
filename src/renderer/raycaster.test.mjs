@@ -24,7 +24,7 @@ import vm from 'node:vm';
 
 import { createRaycaster } from './raycaster.js';
 import { createTextures } from './textures.js';
-import { C } from './palette.js';
+import { C, PALETTE } from './palette.js';
 import { POSES, PREVIEW_TORCHES, buildPreviewMaze, previewItems } from './preview-scene.js';
 import { CREATURE_KINDS, ENEMY_ART, SWORD_FRAMES, createCombatTextures } from './enemies.js';
 
@@ -2069,6 +2069,55 @@ test('combat: the weapon draws only when the view asks for it, and every pose is
   /** @type {any} */ (view).weapon = null;
   rc.render(view);
   assert.equal(diffCount(bare, read()), 0, 'a null weapon draws nothing at all');
+  rc.dispose();
+});
+
+test('combat: the hand is in frame, and the smear follows the card across the cut', () => {
+  const maze = room();
+  const { rc, read } = makeRenderer();
+  rc.setCombatTextures(combat);
+  const view = makeView(maze, { player: { x: 2.5, y: 2.5, angle: 0 } });
+  const { w, h } = rc.internalSize;
+  const scale = Math.max(2, Math.round(h / 84));
+
+  // 1. A first-person weapon needs a hand under it or it is an object floating in the corner. The
+  //    gauntlet lives in the sword card's LAST rows — rows 36-63 of 64 — which is exactly the part
+  //    the bottom of the framebuffer eats, so this is a question about the card's ANCHOR. Measured,
+  //    not judged: at the first anchor 75% of the rest pose reached the screen and only 24% of its
+  //    gauntlet texels did, so what the player got was a quarter of a hand. Counting the pixels the
+  //    weapon pass actually changes answers it without knowing the anchor constant.
+  /** @type {any} */ (view).weapon = null;
+  rc.render(view);
+  const bare = read().slice();
+  /** @type {any} */ (view).weapon = { st: 0, frame: 0, phase: 0, kick: 0, sweep: 0, sweepBack: 0 };
+  rc.render(view);
+  const now = read();
+  let drawn = 0;
+  for (let i = 0; i < bare.length; i++) if (bare[i] !== now[i]) drawn++;
+  let texels = 0;
+  for (const v of combat.sword[0].indices) if (v !== 0) texels++;
+  const onscreen = drawn / (texels * scale * scale);
+  assert.ok(onscreen > 0.88, `only ${(onscreen * 100) | 0}% of the rest pose reached the screen: the hand is cropped off`);
+
+  // 2. The motion smear strokes the tip's path in CARD space while the card slides across the
+  //    screen underneath it. Told the card never moved (`sweepBack === sweep`) the trail is stroked
+  //    on top of itself; told how far it travelled, the trail reaches back across the screen after
+  //    it. The difference is how far LEFT of the blade the streak's pixels reach, and getting it
+  //    wrong is what made the smear read as a white cloud beside the sword rather than as something
+  //    coming off its point.
+  const reach = (/** @type {number} */ sweepBack) => {
+    /** @type {any} */ (view).weapon = { st: 2, frame: 8, phase: 0.9, kick: 1, sweep: 0.94, sweepBack };
+    rc.render(view);
+    const buf = read();
+    let max = 0;
+    for (let y = 0; y < h; y++) {
+      for (let x = w - 1; x > max; x--) if (buf[y * w + x] !== bare[y * w + x]) max = x;
+    }
+    return max;
+  };
+  const still = reach(0.94); // told the card has always been here
+  const moved = reach(0); // …and the truth: it began the cut a third of a card-width to the RIGHT
+  assert.ok(moved > still + 4, `the cut reaches to x ${moved} with the card's travel and ${still} without: the trail does not follow it`);
   rc.dispose();
 });
 

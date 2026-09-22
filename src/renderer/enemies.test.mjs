@@ -22,7 +22,6 @@ import {
   SHADOW_INDEX,
   SWORD_FRAMES,
   SWORD_SMEAR_FRAMES,
-  SWORD_TIPS,
   createCombatTextures,
   enemyFrameIndex,
 } from './enemies.js';
@@ -217,9 +216,19 @@ test('the sword reads as a sword: mostly blade, and it moves through the swing',
   assert.deepEqual(stippled, stippled.map(() => 0), `no pose bakes a smear (${stippled.join(',')})`);
   // The tip path the renderer strokes has to be a real path: the cut's frames must actually move.
   for (const i of SWORD_SMEAR_FRAMES) {
-    const a = SWORD_TIPS[i - 1];
-    const b = SWORD_TIPS[i];
+    const a = SET.tips[i - 1];
+    const b = SET.tips[i];
     assert.ok(Math.hypot(b.x - a.x, b.y - a.y) > 4, `the tip travels between poses ${i - 1} and ${i}`);
+  }
+  // …and every point on it has to be ON THE CARD. Solved from the pose's geometry instead of
+  // measured off the painted frame, three of the cut's tips landed at x −6 to −12 — off the left
+  // edge of a 64-texel card, describing a blade the art has clipped and never drew. The renderer
+  // strokes the smear along this path, so those were 48-pixel errors on screen, and they are what
+  // made the trail read as a white cloud floating beside the sword.
+  for (let i = 0; i < SWORD_FRAMES; i++) {
+    const t = SET.tips[i];
+    assert.ok(t.x >= 0 && t.x < 64 && t.y >= 0 && t.y < 64, `pose ${i}'s tip is off the card at (${t.x}, ${t.y})`);
+    assert.notEqual(SET.sword[i].indices[(t.y << 6) | t.x], 0, `pose ${i}'s tip is on a texel the art did not draw`);
   }
   // And every pose is a different picture — eight frames of the same sword is not an animation.
   for (let i = 1; i < SWORD_FRAMES; i++) {

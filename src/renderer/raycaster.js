@@ -76,7 +76,7 @@ import {
 } from './textures.js';
 import { createParticles, PARTICLE, PARTICLE_COLORS } from './particles.js';
 import { createSpriteIndex } from './sprite-index.js';
-import { CREATURE_KINDS, ENEMY_ART, ENEMY_FRAMES, ENEMY_POSE, FLAME_ART, SWORD_TIPS, enemyFrameIndex } from './enemies.js';
+import { CREATURE_KINDS, ENEMY_ART, ENEMY_FRAMES, ENEMY_POSE, FLAME_ART, enemyFrameIndex } from './enemies.js';
 
 // ─── Tunables ──────────────────────────────────────────────────────────────────────────────────
 
@@ -756,7 +756,13 @@ const WEAPON_SWAY = 3;
  * run off the corner and only the blade is in frame — which is what a held weapon looks like.
  */
 const WEAPON_RIGHT = 0.82;
-const WEAPON_BOTTOM = 0.86;
+/**
+ * 0.95, not 0.86. The gauntlet occupies card rows 52-63, and at 0.86 the bottom of the framebuffer
+ * cut everything below row 51 — so the hand was off screen in EVERY pose of the swing and what the
+ * player saw was a sword floating in the corner with nothing holding it. Measured, not judged:
+ * `raycaster.test.mjs` pins that the rest pose puts gauntlet texels on the screen.
+ */
+const WEAPON_BOTTOM = 0.95;
 
 /** Fraction of a card-height the strike drives the weapon up the screen (see `kick`). */
 const WEAPON_LIFT = 0.13;
@@ -764,8 +770,14 @@ const WEAPON_LIFT = 0.13;
 /** Fraction of a card-width the strike carries the weapon ACROSS the screen (see `sweep`). */
 const WEAPON_SWEEP = 0.3;
 
-/** How many poses back the motion smear reaches, and how many dabs it is stroked with. */
-const SMEAR_POSES = 3;
+/**
+ * How many poses back the motion smear reaches.
+ *
+ * Exported because main.js has to answer the same question from the other side: it owns the swing
+ * curve, so it is the only place that can say how far the card had slid `SMEAR_POSES` poses ago
+ * (`weapon.sweepBack`), and a second copy of the number in main.js would drift.
+ */
+export const SMEAR_POSES = 3;
 const SMEAR_STEPS = 14;
 
 /**
@@ -3155,7 +3167,12 @@ export function createRaycaster(canvas, options) {
 
     // The motion smear, stroked BEFORE the blade so the blade always sits on top of its own trail.
     if (weapon.st === 2 || (weapon.st === 3 && weapon.phase < 0.35)) {
-      drawSwordSmear(left, top, scale, fi, weapon.phase, base);
+      // How far the card itself has travelled since the tail of the trail was drawn. The smear
+      // strokes the tip's path in CARD space; the card has slid under that path in the meantime, so
+      // without undoing its travel the tail lands where the card is NOW and the whole streak reads
+      // as a cloud floating beside the blade instead of coming off its point.
+      const back = Number.isFinite(weapon.sweepBack) ? weapon.sweepBack : sweep;
+      drawSwordSmear(left, top, scale, fi, weapon.phase, base, (sweep - back) * WEAPON_SWEEP * size);
     }
 
     const x0 = left < 0 ? 0 : left;
@@ -3191,34 +3208,41 @@ export function createRaycaster(canvas, options) {
    * sprite can only ever carry one frozen smear whatever the swing is actually doing. Here the
    * renderer knows how far through the cut this frame is, so it strokes the real path the tip took
    * to get here: a line from a few poses back to exactly where the point is now, fading and
-   * thinning along its length. Allocation-free; the tip path is a frozen table (`SWORD_TIPS`).
+   * thinning along its length. Allocation-free; the tip path is `combat.tips`, measured off the
+   * painted poses rather than solved from their geometry (see `measureSwordTip`).
    * @param {number} left card's left edge in framebuffer pixels
    * @param {number} top card's top edge
    * @param {number} scale framebuffer pixels per card texel
    * @param {number} frame the pose being drawn
    * @param {number} phase 0..1 through that phase of the swing
    * @param {number} base colormap row (`level << 8`) the weapon is lit at
+   * @param {number} travel framebuffer pixels the CARD has slid left since the tail was drawn; the
+   *   trail is pushed back along it so the streak stays welded to the point it came off
    * @returns {void}
    */
-  function drawSwordSmear(left, top, scale, frame, phase, base) {
+  function drawSwordSmear(left, top, scale, frame, phase, base, travel) {
     // Where the point is now, and where it was `SMEAR_POSES` poses ago. `phase` slides the leading
     // end between two table entries so the smear grows and shrinks with the swing rather than
     // stepping once per frame.
-    const tip = SWORD_TIPS[frame < SWORD_TIPS.length ? frame : SWORD_TIPS.length - 1];
-    const nextIdx = frame + 1 < SWORD_TIPS.length ? frame + 1 : frame;
-    const next = SWORD_TIPS[nextIdx];
+    const tips = combat === null ? null : combat.tips;
+    if (!tips || tips.length === 0) return;
+    const tip = tips[frame < tips.length ? frame : tips.length - 1];
+    const nextIdx = frame + 1 < tips.length ? frame + 1 : frame;
+    const next = tips[nextIdx];
     const p = phase > 1 ? 1 : phase < 0 ? 0 : phase;
     const headX = tip.x + (next.x - tip.x) * p;
     const headY = tip.y + (next.y - tip.y) * p;
     const backIdx = frame - SMEAR_POSES > 0 ? frame - SMEAR_POSES : 0;
-    const back = SWORD_TIPS[backIdx];
+    const back = tips[backIdx];
 
     for (let k = 0; k <= SMEAR_STEPS; k++) {
       const u = k / SMEAR_STEPS;
       // u = 0 at the tail, 1 at the point.
       const cardX = back.x + (headX - back.x) * u;
       const cardY = back.y + (headY - back.y) * u;
-      const px = left + cardX * scale;
+      // Full travel at the tail (u = 0), none at the point (u = 1): the point is where the card is
+      // right now, and every dab behind it is where the card WAS when the blade passed through.
+      const px = left + cardX * scale + (1 - u) * travel;
       const py = top + cardY * scale;
       // Thick and bright at the point, thinning to nothing at the tail — a streak, not a band.
       const half = (0.5 + u * u * 2.6) * scale;

@@ -44,7 +44,7 @@ import { CONTROL_HINTS } from './input/bindings.js';
 import { createFullscreen, shouldAutoFullscreen } from './input/fullscreen.js';
 import { createMazeClient } from './maze/client.js';
 
-import { createRaycaster } from './renderer/raycaster.js';
+import { SMEAR_POSES, createRaycaster } from './renderer/raycaster.js';
 import { createTextures } from './renderer/textures.js';
 import { createTilesetTextures, tilesetIndexById, tilesetIndexForLevel } from './renderer/tilesets/index.js';
 import { SWORD_FRAMES, startCombatTextures } from './renderer/enemies.js';
@@ -1358,7 +1358,7 @@ function boot() {
    * The single weapon view block (New Descent, §4.11), mutated in place like the render view itself.
    * @type {{st:number, frame:number, phase:number, kick:number}}
    */
-  const weaponState = { st: 0, frame: 0, phase: 0, kick: 0, sweep: 0 };
+  const weaponState = { st: 0, frame: 0, phase: 0, kick: 0, sweep: 0, sweepBack: 0 };
 
   /**
    * Which sword frame this moment of the swing shows, and how much recoil goes with it.
@@ -1367,7 +1367,7 @@ function boot() {
    * clock, so the frame on screen is always the frame the simulation is actually in — a wind-up the
    * player can read is only a fair telegraph if it lasts exactly as long as the wind-up does.
    * @param {GameState} state
-   * @returns {{st:number, frame:number, phase:number, kick:number}}
+   * @returns {{st:number, frame:number, phase:number, kick:number, sweep:number, sweepBack:number}}
    */
   function weaponView(state) {
     const atk = /** @type {any} */ (state).attack;
@@ -1382,6 +1382,13 @@ function boot() {
     // further inside the card clips the point off. Sliding the whole card left is what turns a
     // raised blade into a cut that crosses the view.
     let sweep = 0;
+    // …and where that slide was `SMEAR_POSES` poses ago. The renderer strokes the blade's trail
+    // along the tip's path in CARD space, but the card itself has moved across the screen since the
+    // tail of that path was drawn — by ~28 px over a strike. Without this the trail is stroked as
+    // though the card had stood still, and what reaches the screen is a white cloud floating beside
+    // the blade instead of a streak coming off its point. main.js owns the curve, so main.js is the
+    // only place the figure can come from.
+    let sweepBack = 0;
     // `kick` is SIGNED: negative drops the weapon back out of the way, positive drives it up into
     // the view. The first pass made it 0..1 and the renderer always pushed DOWN, so the strike —
     // the one frame the player is looking at — shoved the blade off the bottom of the screen.
@@ -1401,18 +1408,26 @@ function boot() {
       frame = WEAPON_CUT[Math.min(WEAPON_CUT.length - 1, (phase * WEAPON_CUT.length) | 0)];
       kick = 1;
       sweep = 0.35 + 0.65 * phase;
+      // Three poses back is three quarters of the strike; before that the card had not begun to
+      // slide at all, so the tail of the smear belongs at sweep 0.
+      sweepBack = 0.35 + 0.65 * Math.max(0, phase - SMEAR_POSES / WEAPON_CUT.length);
+      if (phase < SMEAR_POSES / WEAPON_CUT.length) sweepBack = 0;
     } else if (st === 3) {
       // Recover: poses 9→13 settling back to rest, and the lift decays with them.
       phase = S.RECOVER > 0 ? clamp01(t / S.RECOVER) : 1;
       frame = WEAPON_BACK[Math.min(WEAPON_BACK.length - 1, (phase * WEAPON_BACK.length) | 0)];
       kick = 1 - phase;
       sweep = (1 - phase) * 0.8;
+      // The recovery only smears through its first third, and over that the card is still near the
+      // end of the cut, so the tail belongs where the strike left it.
+      sweepBack = 1;
     }
     weaponState.st = st;
     weaponState.frame = frame < SWORD_FRAMES ? frame : SWORD_FRAMES - 1;
     weaponState.phase = phase;
     weaponState.kick = kick;
     weaponState.sweep = sweep;
+    weaponState.sweepBack = sweepBack;
     return weaponState;
   }
 

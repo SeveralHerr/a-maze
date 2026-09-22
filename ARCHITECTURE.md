@@ -1498,7 +1498,14 @@ tiles/second along the blow for `KNOCKBACK_TIME`, and the player's camera takes
 #### Renderer
 
 - `RenderView` gains `enemies:Enemy[]` (`NO_ENEMIES` outside combat) and
-  `weapon:{st:number, phase:number, kick:number}|null`.
+  `weapon:{st:number, frame:number, phase:number, kick:number, sweep:number, sweepBack:number}|null`.
+  `kick` is **signed** (negative drops the card back on the wind-up, positive drives it up on the
+  strike); `sweep` is how far across the view the card has slid, 0…1; `sweepBack` is the same
+  quantity `SMEAR_POSES` poses ago. The renderer cannot derive `sweepBack` — main.js owns the swing
+  curve — and without it the motion smear strokes the tip's path in CARD space while the card
+  itself has slid ~28 px across the screen underneath it, so the trail detaches from the blade and
+  reads as a separate white cloud. It is the card's own travel, handed to the pass that has to
+  undo it.
 - **Enemies go through the sprite spatial index like everything else.** `raycaster.js` holds a third
   `createSpriteIndex()` and **rebuilds it every frame** — which is legal precisely because the
   population is capped at `COMBAT.MAX_ENEMIES` (40) rather than by the level: the rebuild is
@@ -1522,6 +1529,11 @@ tiles/second along the blow for `KNOCKBACK_TIME`, and the player's camera takes
   bottom-right of the framebuffer, offset by the swing's kick and lunge, shaded through the same
   colormap row the player's torch produces, alpha-keyed on palette index 0. No z-test (it is in
   front of everything), no allocation, and it draws nothing when `view.weapon` is null.
+  The card is anchored so the **gauntlet stays in frame**: a first-person weapon with no hand under
+  it is an object floating in the corner. Measured rather than judged — at the first anchor the
+  hand occupied card rows 52–63 and the bottom of the framebuffer cut everything below row 51, so
+  the hand was off screen in **every** pose of the swing, and `raycaster.test.mjs` pins that the
+  rest pose puts gauntlet texels on the screen.
 
 #### UI
 
