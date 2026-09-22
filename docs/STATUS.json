@@ -1,6 +1,6 @@
 {
-  "updated": "2026-09-22T02:29:23.674Z",
-  "iteration": 30,
+  "updated": "2026-09-22T04:25:47.027Z",
+  "iteration": 31,
   "passThreshold": 8.5,
   "wave": "deep",
   "waves": {
@@ -679,23 +679,45 @@
       ]
     },
     "deep": {
-      "status": "delivered (renderer art polish outstanding)",
+      "status": "delivered; art pass on traps, the attack animation and the dig",
       "notes": "ARCHITECTURE.md §4.13. Seven New Descent additions: remains persist for the floor; carrion from L3; the Gorger (hunts other creatures, derived.dread, BUSY_WAKE_TILES so a feeding one can be watched); the Pilferer (steals the torch, corridor-runner flight, light falls to 20%); the pickaxe (dig action, R / LT / PICK); spiked walls (speed-gated damage through the shared hurtPlayer); secret chambers (cracked seals over dead-end branches, two sword blows, loot inside). Classic Descent byte-identical: main.js adds params.deep only in combat, and the sim gates every new call on the mode. New files: src/maze/deep.js, src/state/deep.js, src/state/foes.js, src/state/combat-prims.js, src/deep-fx.js, src/renderer/wallfx.js + creature-*.js + carried-flame.js + pickaxe.js + sword.js, src/ui/audio/dread.js + cues-deep.js, tools/shot-deep.mjs.",
       "builders": "input, renderer and ui+audio built in isolated worktrees (gauntlet-style); renderer and ui+audio were cut off mid-run by the session rate limit and were finished and merged by the integrator.",
       "tests": {
         "files": 55,
-        "passed": 987,
+        "passed": 1010,
         "failed": 0
       },
       "gates": {
-        "validateMazes": "81,434 mazes + 750 campaign levels + 240 stamped New Descent floors, 0 failures",
-        "stress": "quick: no throws, no stack overflow, 3 extreme mazes, buildLevel(128x128) 32.0 ms each, heap +0.1 MB",
-        "mutants": "8 renderer mutants written, 8 killed (2 survived the first run and exposed real gaps); 1 maze mutant; 19 input mutants by its builder",
-        "shots": "tools/shot-deep.mjs — 12/12, including gorger-staged, which photographs the level-built feeding tableau with NO staging at all and asserts the creature was still feeding at the shutter",
-        "shotUi": "tools/shot-ui.mjs gains a carried pickaxe in every combat state and a phone-play-stolen shot: 0 overlapping control pairs at 390x844, 844x390 and the chip row, with PICK and pickChip both in the audited rects",
-        "systemsCritic": "scored 5.5 pre-fix; 9 of 10 findings fixed and re-measured, 1 recorded as unresolved with its geometry"
+        "tests": "55 files, 0 failures",
+        "typecheck": "clean",
+        "validateMazes": "quick: 1092 mazes, 0 failures",
+        "stress": "quick: no throws, 3 extreme mazes",
+        "audit": "0 vulnerabilities",
+        "shotDeep": "16/16 shots contain their subject, 0 page errors"
       },
-      "caught": "Three real defects found by the new gates rather than by review: (1) a feeding Gorger could never be watched, because creatures notice by line of sight alone — shot-deep could not take the shot; (2) the HUD popped the entire restored score across the screen on the first frame of a CONTINUED run (lastScore starts at 0) — found by the ui builder’s geometry audit; (3) a screenshot captioned \"pickaxe\" was of an oil flask, because the harness moved the item and the renderer’s item index is built at level install."
+      "caught": "Three real defects found by the new gates rather than by review: (1) a feeding Gorger could never be watched, because creatures notice by line of sight alone — shot-deep could not take the shot; (2) the HUD popped the entire restored score across the screen on the first frame of a CONTINUED run (lastScore starts at 0) — found by the ui builder’s geometry audit; (3) a screenshot captioned \"pickaxe\" was of an oil flask, because the harness moved the item and the renderer’s item index is built at level install.",
+      "artPass": {
+        "rounds": 10,
+        "method": "screenshot each New Descent feature and the attack animation, name two improvements, measure them, fix, re-shoot, gate",
+        "fixed": [
+          "spiked walls: tip-up cones on a full-width strap read as bottles on a shelf; now canted iron driven through the stone, with an offset cast shadow and rust bleeding from each socket. Four silhouette gates (no shelf, aspect, taper, warm stain), all watched go red.",
+          "attack animation: the smear was stroked along a tip path SOLVED from pose geometry that puts three of the four cut tips OFF the 64-texel card (x -6..-12); tips are now MEASURED off each painted pose. The trail also ignored the card sliding ~28px across the screen during the cut. The card anchor left 75% of the rest pose and 24% of the gauntlet on screen; now 93% / 73%.",
+          "the dig showed no tool at all: AttackState gains dig, and a first-person pickaxe swing (8 poses, the pickup geometry held) now crosses the view, peaking on the blow.",
+          "the crawler corpse stood at 129% of its living height and 124% of its area while every other kind falls to 42-64%; now 79%/75%.",
+          "the pickaxe pickup was the darkest item in the game (mean luma 43 vs the flask 76, the gem 133) and the sparsest (26% fill); now 89.",
+          "a broken wall left no trace: a fourth floor variant is derived per tileset and picked for tiles in state.breaks."
+        ],
+        "harness": [
+          "shot-deep gains three attack-phase shots (pinning each phase across the shutter, asserting the pose the raycaster BLITTED via the new RenderStats.weapon) and spikes-hit, the trap actually biting.",
+          "gorger-strike had never looked at the dread it is named for: the vignette is measured against a no-creature baseline (0.531) and the shutter now opens on a heartbeat peak (beat 0.531-0.813).",
+          "FOUR staging defects found and fixed, every one of which produced a passing shot of the wrong thing: a subject check computed before a 1.6s wait and cached while the creature charged; a camera parked inside a sealed chamber; cameras collecting pickups so the score pop sat over the subject (now solved once, in S.place); a wall shot from 0.9 tiles where its fracture reads as mud."
+        ]
+      },
+      "openIssues": [
+        "The Gorger reads as a hunched dome: its hind legs sit at z=-9 and are hidden by the mass in front of them from every front view, so it has no visible means of locomotion. Not measured yet.",
+        "The pickaxe pickup is partly occluded by its chamber flask in pickaxe-item; inView tests wall occlusion only, not sprite occlusion.",
+        "The sword smear now tracks the blade but still reads as steam rather than as a cut arc; its path is the tip path, not the edge sweep."
+      ]
     }
   },
   "modules": {

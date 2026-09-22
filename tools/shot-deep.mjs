@@ -696,6 +696,61 @@ try {
     });
   }
 
+  // 6b ── …and the moment it bites. A spiked wall is the only feature here whose whole point is
+  //      something that HAPPENS to the player, and the shot set had only ever photographed the wall
+  //      standing there. The wall is the telegraph; this is the lesson. Driven at the wall through
+  //      the real input path at the real speed, because the damage is speed-gated
+  //      (`DEEP.SPIKE_MIN_SPEED`) — a staged `hurtPlayer` would photograph a red screen that no
+  //      wall had caused.
+  if (want('spikes-hit')) {
+    const setup = await page.evaluate(() => {
+      const S = window.__stage;
+      S.steady();
+      S.clear();
+      const c = S.corridor(3, 3);
+      if (!c) return { ok: false, why: 'no corridor on this floor ends in a spiked wall' };
+      const a2 = Math.atan2(S.DY[c.d], S.DX[c.d]);
+      // Far enough back to be at full walking speed by the time the spikes arrive.
+      S.place(c.x + 0.5, c.y + 0.5, a2);
+      const s = window.__game.state();
+      return { ok: true, hp: s.run.hp, run: c.n };
+    });
+    if (setup.ok) {
+      await page.evaluate(() => window.__game.input.inject({ moveY: 1 }));
+      // Walk until it bites, then stop — the wound's i-frames and the HUD's hurt wedge are both
+      // short, so the shutter has to follow the blow rather than a fixed wait.
+      for (let k = 0; k < 60; k++) {
+        const hp = await page.evaluate(() => window.__game.state().run.hp);
+        if (hp < setup.hp) break;
+        await sleep(40);
+      }
+      await page.evaluate(() => window.__game.input.clear());
+      // Step back off the wall, keeping the wound. The blow can only land with the body against the
+      // spikes, and from there a 64-texel wall covers the whole frame — the first version of this
+      // shot was a picture of brown mud with a health bar over it, which shows the consequence and
+      // hides the cause. The hurt flash, the i-frames and the HUD's wedge all outlast the step, so
+      // the frame still says "this just happened to you" AND shows what did it.
+      await page.evaluate(() => {
+        const p = window.__game.state().player;
+        p.x = p.px = p.x - Math.cos(p.angle) * 1.25;
+        p.y = p.py = p.y - Math.sin(p.angle) * 1.25;
+      });
+    }
+    await shot(page, 'spikes-hit', '6 spiked walls', () => {
+      const s = window.__game.state();
+      const look = window.__stage.lookingAt(2);
+      return {
+        // The wound AND the wall that made it, both in the frame that was shot.
+        ok: s.run.hp < s.run.hpMax && look.tile === 3 && look.d > 1,
+        hp: s.run.hp,
+        hpMax: s.run.hpMax,
+        lost: s.run.hpMax - s.run.hp,
+        iframes: +s.run.iframes.toFixed(2),
+        ...look,
+      };
+    }, 90);
+  }
+
   // 7a ── A secret chamber's seal: the cracked wall, as the floor generated it.
   let sealIdx = -1;
   if (want('secret-cracked') || want('secret-crumbling') || want('secret-open')) {
