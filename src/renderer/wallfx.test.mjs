@@ -111,6 +111,10 @@ test('each wall is visibly its own thing: damaged, more damaged, and steel', () 
  * uses, so a test that asked "is this texel a steel colour" measured the tileset rather than the
  * spikes and called a 39-texel stretch of ice a shelf. A texel counts only when the spike pass
  * CHANGED it to steel.
+ * Hand it the FLAT wall, never a tileset's. On real masonry the shadow pass darkens stone into
+ * colours the steel ramp also uses, and two neighbouring spikes come back as one blob: measuring
+ * `keep` this way reported a 14x13 merged pair that does not exist — on the flat wall the same
+ * seeds give fourteen separate spikes, widest ten, every time.
  * @param {Uint8Array} ind the spiked wall
  * @param {Uint8Array} src the plain wall it was derived from
  * @returns {{x0:number,x1:number,y0:number,y1:number,n:number}[]}
@@ -643,5 +647,47 @@ test('a spike is one tapering solid, with a middle between its lit edge and its 
     assert.ok(rows > 120, `only ${rows} rows of spike to measure`);
     const perRow = counts[0] / rows;
     assert.ok(perRow <= 1.5, `seed ${seed}: the ramp's darkest step covers ${perRow.toFixed(2)} texels per spike row — that is a mass, not an edge — ${pct}`);
+  }
+});
+
+/**
+ * ## Two spikes that touch are a bar, in the other axis
+ *
+ * The courses were pulled apart when a long spike's outline row landed on the collar below it and
+ * the two merged into a 16x26 steel shape. The same thing happens sideways and nothing was reading
+ * it: with the iron fattened, one pair in the bottom course came out as a single 14-texel blob,
+ * where the widest a single spike can be drawn is twelve. The aspect gate lets that through,
+ * because a merged PAIR is wider than it is tall and so passes "squat" with room to spare.
+ *
+ * Counted against the art itself: every spike ends in a small cluster of the ramp's top step, so a
+ * steel shape carrying two of them is two spikes holding hands. Per shape rather than over the
+ * wall, because a total can come out right for the wrong reasons — on one seed two neighbouring
+ * POINTS merged while their shafts stayed apart, which made the totals disagree in the other
+ * direction and said nothing about either defect. No constant is transcribed from `wallfx.js`, so
+ * this survives the field being re-laid.
+ */
+test('no two spikes on the wall are drawn as one shape', () => {
+  const { flat, ramp } = flatWall();
+  const glint = RAMPS.steel[RAMPS.steel.length - 1];
+  for (const seed of [0xdee9, 1, 77, 4242]) {
+    const ind = deriveWallFx(flat, seed).spiked.indices;
+    const src = flat.indices;
+    const blobs = steelBlobs(ind, src).filter((b) => b.n >= 20);
+    assert.ok(blobs.length >= 8, `seed ${seed}: only ${blobs.length} spike-sized shapes on the wall`);
+    // A point is drawn as about three texels of the ramp's top step. Two of them inside one shape
+    // is two spikes.
+    for (const b of blobs) {
+      let points = 0;
+      for (let y = b.y0; y <= b.y1; y++) {
+        for (let x = b.x0; x <= b.x1; x++) {
+          const i = (y << 6) | x;
+          if (ind[i] === glint && src[i] !== glint) points++;
+        }
+      }
+      assert.ok(
+        points <= 4,
+        `seed ${seed}: one ${b.x1 - b.x0 + 1}x${b.y1 - b.y0 + 1} steel shape carries ${points} texels of point — that is two spikes drawn as one`,
+      );
+    }
   }
 });

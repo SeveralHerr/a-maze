@@ -780,6 +780,11 @@ const WEAPON_SWEEP = 0.3;
 export const SMEAR_POSES = 3;
 const SMEAR_STEPS = 14;
 
+/** Scratch for the smear's polyline: the tip path's points and their cumulative arc length. */
+const smearPx = new Float64Array(SMEAR_POSES + 2);
+const smearPy = new Float64Array(SMEAR_POSES + 2);
+const smearPl = new Float64Array(SMEAR_POSES + 2);
+
 /**
  * How lit the sword stays on an empty torch.
  *
@@ -3261,13 +3266,45 @@ export function createRaycaster(canvas, options) {
     const headX = tip.x + (next.x - tip.x) * p;
     const headY = tip.y + (next.y - tip.y) * p;
     const backIdx = frame - SMEAR_POSES > 0 ? frame - SMEAR_POSES : 0;
-    const back = tips[backIdx];
 
+    // The POLYLINE the point actually travelled, not the chord between its ends.
+    //
+    // A cut turns through ninety degrees in four poses, so a straight line from where the point was
+    // to where it is cuts the corner — measured off the tip table, by 11.6 texels on the frame that
+    // connects and 14.7 on the follow-through, which at the card's shipped scale is 105 and 132
+    // screen pixels. The streak was drawn beside the arc it was meant to be the record of.
+    //
+    // Walked with arc length so the dabs stay evenly spaced and `u` still means "how far along the
+    // trail", and written into two scratch arrays rather than built per frame: this runs on every
+    // frame of every swing.
+    let pts = 0;
+    for (let i = backIdx; i <= frame && pts < smearPx.length - 1; i++) {
+      const t = tips[i < tips.length ? i : tips.length - 1];
+      smearPx[pts] = t.x;
+      smearPy[pts] = t.y;
+      pts++;
+    }
+    smearPx[pts] = headX;
+    smearPy[pts] = headY;
+    pts++;
+    let total = 0;
+    for (let i = 1; i < pts; i++) {
+      smearPl[i] = total + Math.hypot(smearPx[i] - smearPx[i - 1], smearPy[i] - smearPy[i - 1]);
+      total = smearPl[i];
+    }
+    smearPl[0] = 0;
+
+    let seg = 1;
     for (let k = 0; k <= SMEAR_STEPS; k++) {
       const u = k / SMEAR_STEPS;
       // u = 0 at the tail, 1 at the point.
-      const cardX = back.x + (headX - back.x) * u;
-      const cardY = back.y + (headY - back.y) * u;
+      const want = u * total;
+      while (seg < pts - 1 && smearPl[seg] < want) seg++;
+      const l0 = smearPl[seg - 1];
+      const span = smearPl[seg] - l0;
+      const f = span > 1e-6 ? (want - l0) / span : 0;
+      const cardX = smearPx[seg - 1] + (smearPx[seg] - smearPx[seg - 1]) * f;
+      const cardY = smearPy[seg - 1] + (smearPy[seg] - smearPy[seg - 1]) * f;
       // Full travel at the tail (u = 0), none at the point (u = 1): the point is where the card is
       // right now, and every dab behind it is where the card WAS when the blade passed through.
       const px = left + cardX * scale + (1 - u) * travel;

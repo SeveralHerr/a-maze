@@ -22,7 +22,7 @@ import assert from 'node:assert/strict';
 import v8 from 'node:v8';
 import vm from 'node:vm';
 
-import { createRaycaster } from './raycaster.js';
+import { SMEAR_POSES, createRaycaster } from './raycaster.js';
 import { createTextures } from './textures.js';
 import { C, PALETTE } from './palette.js';
 import { POSES, PREVIEW_TORCHES, buildPreviewMaze, previewItems } from './preview-scene.js';
@@ -1857,6 +1857,78 @@ test('combat: remains stay on the cobbles for as long as the floor lasts (§4.13
   const later = diffCount(bare, read());
   assert.ok(later > 100, `the body is still drawn long after it fell (${later} px)`);
   assert.ok(Math.abs(later - fresh) < fresh * 0.5, 'and it has settled, not shrunk away');
+  rc.dispose();
+});
+
+/**
+ * ## A motion streak is a record of a PATH, and the path is a curve
+ *
+ * The smear is stroked between the tip's position a few poses ago and where it is now. A cut turns
+ * through ninety degrees in four poses, so the straight line between those two points cuts the
+ * corner: measured off the tip table, by 11.6 card texels on the frame that connects and 14.7 on
+ * the follow-through — 105 and 132 screen pixels at the card's shipped scale. The streak was drawn
+ * beside the arc it is supposed to be the record of.
+ *
+ * Asserted on the drawn pixels, not on the table: every pixel the smear adds is measured against
+ * both the chord and the polyline the point really walked, and the polyline has to fit better. A
+ * test written against the table would pass on a renderer that ignored it.
+ */
+test('combat: the motion streak follows the arc the point took, not the chord across it', () => {
+  const maze = room();
+  const { rc, read } = makeRenderer();
+  rc.setCombatTextures(combat);
+  const view = makeView(maze, { player: { x: 1.5, y: 2.5, angle: 0 } });
+  const frame = 8;
+  /** @type {any} */ (view).weapon = { st: 3, frame, phase: 0.9, kick: 0, sweep: 0, sweepBack: 0 };
+  rc.render(view);
+  const noSmear = read().slice();
+  /** @type {any} */ (view).weapon = { st: 2, frame, phase: 0.9, kick: 0, sweep: 0, sweepBack: 0 };
+  rc.render(view);
+  const withSmear = read();
+
+  // Where the card sits, so a framebuffer pixel can be put back into card texels.
+  const { w, h } = rc.internalSize;
+  const scale = Math.max(2, Math.round(h / 84));
+  const size = 64 * scale;
+  const left = Math.round(w - size * 0.82);
+  const top = Math.round(h - size * 0.95);
+
+  const tips = combat.tips;
+  const back = tips[frame - SMEAR_POSES];
+  const head = tips[frame];
+  /** Perpendicular distance from a card-space point to the segment a→b. */
+  const segDist = (/** @type {any} */ a, /** @type {any} */ b, /** @type {number} */ x, /** @type {number} */ y) => {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len2 = dx * dx + dy * dy;
+    let t = len2 > 0 ? ((x - a.x) * dx + (y - a.y) * dy) / len2 : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return Math.hypot(x - (a.x + dx * t), y - (a.y + dy * t));
+  };
+  let n = 0;
+  let chord = 0;
+  let arc = 0;
+  for (let py = 0; py < h; py++) {
+    for (let px = 0; px < w; px++) {
+      const i = py * w + px;
+      if (noSmear[i] === withSmear[i]) continue;
+      const cx = (px - left) / scale;
+      const cy = (py - top) / scale;
+      n++;
+      chord += segDist(back, head, cx, cy);
+      let best = Infinity;
+      for (let k = frame - SMEAR_POSES; k < frame; k++) {
+        const d = segDist(tips[k], tips[k + 1], cx, cy);
+        if (d < best) best = d;
+      }
+      arc += best;
+    }
+  }
+  assert.ok(n > 300, `only ${n} pixels of smear to measure`);
+  assert.ok(
+    arc / n < chord / n * 0.8,
+    `the streak sits ${(arc / n).toFixed(1)} texels off the arc and ${(chord / n).toFixed(1)} off the chord between its ends: it is stroked across the corner, not round it`,
+  );
   rc.dispose();
 });
 
