@@ -37,15 +37,20 @@ const PICK_LEAN = -0.3;
 
 /** @type {import('./models.js').Material[]} */
 const PICK_MATS = [
-  // 0 haft: ash, matte.
-  { ramp: RAMPS.wood, albedo: 0.95, spec: 0.12, shine: 12, ambient: 0.42 },
+  // 0 haft: ash, matte — and PALE ash. Measured against the other things on the floor, the pickaxe
+  // was the darkest pickup in the game by a distance: mean luma 43 against the oil flask's 76 and a
+  // gem's 133, on a floor whose own mean is around 40. It is also the sparsest — 547 lit texels in a
+  // 46x45 box, 26% fill, against the flask's 55% — because a pick is mostly the gap between its
+  // arms. Sparse AND dark is two independent reasons to walk past it, and the shape is not the one
+  // that can give.
+  { ramp: RAMPS.wood, albedo: 1.35, spec: 0.12, shine: 12, ambient: 0.78 },
   // 1 head: forged steel with a hard narrow highlight, so the arms read as metal and not as bone.
   // BRIGHT: at 0.62 the head came out the colour of the iron grate and the whole tool read as a
   // dark scythe. It is the steel that has to catch the eye across a chamber.
-  { ramp: RAMPS.steel, albedo: 0.95, spec: 1.3, shine: 36, ambient: 0.36 },
+  { ramp: RAMPS.steel, albedo: 1.15, spec: 1.3, shine: 36, ambient: 0.66 },
   // 2 the eye of the head (the collar the haft passes through) and the grip binding: darker, so
   // the joint between wood and steel is a visible line.
-  { ramp: RAMPS.steel, albedo: 0.3, spec: 0.4, shine: 20, ambient: 0.16 },
+  { ramp: RAMPS.steel, albedo: 0.34, spec: 0.4, shine: 20, ambient: 0.3 },
   // 3 the two points: pinned bright — they are the part that says "sharp".
   { ramp: RAMPS.steel, albedo: 1.15, spec: 1.6, shine: 50, ambient: 0.5 },
   // 4 gauntlet and 5 knuckles: only the first-person swing uses these, and they are the SAME two

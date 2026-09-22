@@ -15,6 +15,7 @@
  */
 
 import test from 'node:test';
+import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 
 import { C, PALETTE, PALETTE_RGB, PALETTE_SIZE, RAMPS, isPaletteColor } from './palette.js';
@@ -682,5 +683,43 @@ test('the flask casts a floor shadow: void texels, dithered only at the edge', (
       } else if (t.indices[p] === C.void) solid++;
     }
     assert.ok(solid > 20 && edge > 10, `oil[${f}] shadow: ${solid} solid, ${edge} dithered texels`);
+  }
+});
+
+test('every floor pickup is bright enough to be SEEN on a dark floor', async () => {
+  // The kinds are read out of the renderer's own item dispatch, not transcribed here. That dispatch
+  // is the source of truth for "what gets drawn lying on the floor", and a hand-written copy of it
+  // drifts in exactly the member nobody remembered to add. The floor assertion below is what stops
+  // a regex that has quietly stopped matching from passing this test vacuously.
+  const src = await readFile(new URL('./raycaster.js', import.meta.url), 'utf8');
+  const block = src.slice(src.indexOf('const isGem = '), src.indexOf('const d = Math.sqrt(d2);'));
+  const kinds = [...new Set([...block.matchAll(/kind !== '(\w+)'|kind === '(\w+)'/g)].map((m) => m[1] || m[2]))];
+  assert.ok(kinds.length >= 4, `only ${kinds.length} pickup kinds found in the renderer's dispatch: the pattern has gone stale`);
+
+  const set = createTextures();
+  const luma = (/** @type {number} */ i) =>
+    PALETTE_RGB[i * 3] * 0.3 + PALETTE_RGB[i * 3 + 1] * 0.59 + PALETTE_RGB[i * 3 + 2] * 0.11;
+  const report = [];
+  for (const kind of kinds) {
+    const frames = set[kind];
+    assert.ok(Array.isArray(frames) && frames.length > 0, `the renderer draws '${kind}' but the texture set has no art for it`);
+    const tex = frames[0];
+    let n = 0;
+    let total = 0;
+    for (let i = 0; i < SIZE * SIZE; i++) {
+      const v = tex.indices[i];
+      // The cast shadow is stippled and lies on the floor: it is not the object, and counting it
+      // drags every mean toward the floor's own value.
+      if (v === 0 || (tex.stipple !== null && tex.stipple[i] === 1)) continue;
+      n++;
+      total += luma(v);
+    }
+    const mean = total / n;
+    report.push(`${kind} ${mean.toFixed(0)}`);
+    // A pickup lies on a floor whose own mean luma is around 40, lit by a torch that is running
+    // out. The pickaxe shipped at 43 — the darkest pickup in the game, and the SPARSEST as well
+    // (547 lit texels in a 46x45 box, 26% fill, against the flask's 55%), which is two independent
+    // reasons to walk past it. Value is the half that can give; the shape of a pick cannot.
+    assert.ok(mean >= 60, `the '${kind}' pickup's mean luma is ${mean.toFixed(0)}: it disappears into the floor (${report.join(', ')})`);
   }
 });
