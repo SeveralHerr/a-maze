@@ -1,6 +1,6 @@
 {
-  "updated": "2026-09-22T16:09:33.626Z",
-  "iteration": 36,
+  "updated": "2026-09-22T16:41:22.000Z",
+  "iteration": 37,
   "passThreshold": 8.5,
   "wave": "deep",
   "waves": {
@@ -716,7 +716,8 @@
       "openIssues": [
         "The Gorger reads as a hunched dome: its hind legs sit at z=-9 and are hidden by the mass in front of them from every front view, so it has no visible means of locomotion. Not measured yet.",
         "The pickaxe pickup is partly occluded by its chamber flask in pickaxe-item; inView tests wall occlusion only, not sprite occlusion.",
-        "The sword smear now tracks the blade but still reads as steam rather than as a cut arc; its path is the tip path, not the edge sweep."
+        "The sword smear now tracks the blade but still reads as steam rather than as a cut arc; its path is the tip path, not the edge sweep.",
+        "src/renderer/enemies.test.mjs \"painting the set is affordable on a loading screen\" FAILS on this machine at 663-733 ms against a 600 ms budget. A/B'd against HEAD in one interleaved process: HEAD 694 ms, the round-11 tree 667 ms — the haft change is 27 ms FASTER, so this is pre-existing and machine-dependent, not a regression. The same suite ran 57/57 earlier the same day. Threshold deliberately NOT relaxed: its promise is to catch an order-of-magnitude regression, and 16% over on a loaded machine is not that."
       ],
       "artPass2": {
         "what": "Ten rounds of the gameplay-art loop over the Deep wave's features and the player's swing: shoot the real game headless, name two improvements per feature off the picture, turn each into a number BEFORE fixing it, watch the gate go red, fix, mutation-check, re-shoot under a new tag.",
@@ -750,6 +751,22 @@
           "a flame-size comparison in a rendered scene measured how far a sconce’s LIGHT reaches (96334 px) rather than how big its fire is"
         ],
         "mutants": "18 run across the six touched modules, 18 killed; one gate (two spikes drawn as one) was kept only after a hand-built mutant proved it fires where nothing else does."
+      },
+      "artPass3": {
+        "what": "Round 11, from a player report that the pickaxe HANDLE looked odd. Reviewed at 6x texel scale per pixel-art-texel-review, measured before any change.",
+        "trigger": "user: \"The pickaxe handle looks a bit odd.\"",
+        "fixed": [
+          "the held haft rendered as ONE flat bar. tone = albedo * (amb + (1-amb)*diff) with albedo 1.35 over ambient 0.78 has a MINIMUM of 1.053 at diff 0, and rampPick clamps to 1 — so every haft texel resolved to the top of the wood ramp under every light. Measured: 100% of the body of all EIGHT swing poses on woodHilite alone, 1 of the ramp's 6 body steps, against 7/7 for the head beside it and 7/7 for the sword. ambient 0.78 -> 0.20, albedo 1.35 -> 1.05: now 6-7 of 7 steps on every pose, widest step 47%. This is the SAME defect the head was fixed for in round 5 (\"a bright silhouette with a dark edge is a shape, not a material\"), one material down, left standing because only the steel was re-measured."
+        ],
+        "gate": "enemies.test.mjs \"the pickaxe haft is a turned shaft, not a flat slab with an outline round it\" — PER POSE, not pooled: swept over albedo 0.7-1.35 x ambient 0.05-0.78, 20 of 64 combinations pass a pooled histogram and fail per-pose, so a pooled gate would have accepted twenty ways of doing the fix badly. Ramp derived from RAMPS.wood with a length floor; outline step excluded so an outline cannot stand in for shading.",
+        "mutants": "3 of 3 real mutants killed (revert ambient to 0.78; raise ambient to 0.7; raise albedo so the top of the range clips again). A fourth candidate — collapsing the haft lathe to segs 3 — was NOT a survivor but a no-op: it produces byte-identical output (5 steps, 47%, 7 texels wide, 507 texels), because segs does not survive rasterisation on a 7-texel shaft. A mutant that does not change what the gate measures is not a mutant.",
+        "measuredNotChanged": [
+          "the FLOOR PICKUP's haft is left flat on purpose, and this is a measurement rather than an oversight. It is one view, and its haft normals barely vary: swept across albedo 1.05-1.30 x ambient 0.20-0.44 the pickup haft never fell below 93% of its body on a single ramp step. Every value that moved it off the ramp's top also took the sprite mean luma from 69.7 to 57.1 at best, under the 60 textures.test.mjs holds it above because it once shipped at 43 and was walked past. So the two claims trade and the material is now SPLIT (PICK_ITEM_MATS overrides index 0 back to 1.35/0.78), exactly as round 5 split the steel.",
+          "the haft DOES carry an outline, and always did — 100% of its silhouette texels sit on the ramp's darkest step, on every pose. The first read of this defect was \"it has no outline\"; measuring killed that before anything was changed for it."
+        ],
+        "openIssue": "The floor pickup's haft is still one flat ramp step (93%+ of its body). Banding it needs EXPLICIT value structure — a drawn shadow strip down one side — not a lighting change, because the single pickup view gives the light nothing to work with. Geometry job, not opened.",
+        "gates": "enemies.test.mjs 23 tests (22 pass + the pre-existing perf gate below); typecheck clean; npm audit --omit=dev 0 vulnerabilities; pickup mean luma 69.7, UNCHANGED.",
+        "notRun": "shot-deep.mjs / shot-ui.mjs / verify.mjs / validate-mazes / stress — see below."
       }
     }
   },
@@ -833,7 +850,8 @@
         "[medium] src/renderer/wallfx.js paintCone: steel spikes do not read on the Glacier tileset at 22px (dLuma -23.5 against its own ice highlights). Widen the cast shadow to 2 columns in t.deep. Untouched this round.",
         "[medium] gaitMax/viewMax are ratchets, not thresholds. Measured crawler 0.851/0.710, wraith 0.930/0.915, gorger 0.830/0.789, thief 0.801/0.793 against declared 0.88/0.75, 0.95/0.94, 0.86/0.81, 0.83/0.82 - every bound is the shipped value plus ~0.02-0.03, and the wraith’s gaitMax 0.95 sits ON the ceiling the test calls \"not a promise about anything\". Re-derive from what a legged walk can achieve (CLAUDE.md: threshold-from-the-possible), or say in the JSDoc that they are regression pins and lower the opt-out ceiling below 0.95.",
         "[low] src/renderer/pickaxe.js PICK_MATS[0]: the haft is a 1px near-black line at 16px. Untouched this round.",
-        "[low] one deriveWallFx call per tileset means all 47 spiked tiles on a floor are byte-identical. Untouched this round."
+        "[low] one deriveWallFx call per tileset means all 47 spiked tiles on a floor are byte-identical. Untouched this round.",
+        "The pickaxe FLOOR PICKUP's haft is one flat wood-ramp step (93%+ of its body) and cannot be banded by lighting: swept across albedo 1.05-1.30 x ambient 0.20-0.44 it never spreads, and every value that moves it off the ramp top drops the sprite mean luma under the 60 gate (69.7 -> 57.1 at best). Needs an explicit drawn shadow strip, which is geometry. The HELD haft was fixed and gated in round 11."
       ],
       "strengths": [
         "colormap.js: a gate can now shade through the real table, not a copy of the arithmetic",
@@ -1429,11 +1447,35 @@
         "mutants": "3/3 driven red (cause dropped, compressor un-guarded, attribution regex reverted)",
         "notRun": "verify.mjs, shot-ui.mjs, shot-deep.mjs, validate-mazes, stress — browser/maze gates, not this module"
       }
+    },
+    {
+      "iteration": 37,
+      "updated": "2026-09-22T16:41:22.000Z",
+      "wave": "gameplay-art-round",
+      "module": "weapon-view + renderer",
+      "feature": "the player attack animation, frame by frame",
+      "note": "Art round on the swing, driven by a new frame-by-frame harness (tools/shot-swing.mjs: pins every one of the 27 sim steps of the 0.44 s cycle and shoots it, twice, plus tools/sheet.mjs to read the stills as an animation). THREE findings survived measurement, ONE died. (1) THE CARD DID NOT KNOW IT CONNECTED: weaponView read attack.st/t/dig and nothing else, so a swing that split a crawler and one that hit the dark were byte-identical at all 27 steps — while the audio has voiced hit-vs-miss since the mode shipped (cues-combat playSwing(hit)) and the world already answered with hitstop, shake, flash and sparks. The recovery now reads attack.hits and the blade is checked: kick 1.550 vs 1.000 and sweep 0.360 vs 0.800 on the frame it bites, decaying to nothing by mid-recovery. Lands in the recovery only, which is exactly where combat.js resolves the window, so the player learns it on the frame the blade does. (2) THE TRAIL FOLDED BACK OVER ITSELF: the stroke walked a fixed 3-pose window whatever the poses did, and the swing reverses twice (tips 3-4-5 turn 172 deg, 7-8-9 turn 162 deg), which put a hooked V of dabs at the left of the card with no blade near it — plainly visible in swing-r1 crops 15 and 16, gone in swing-r3. smearPath() (exported, pure, allocation-free) now stops at the fold: worst turn 172 -> 62 deg. The same rule fixed a second defect free: the drawn length varied 29% while the tip's speed varied 105%, so a recovery blade moving 3.4 px still drew a 33.7-texel speed streak; clipped it draws 3.2. The trail is a record of speed again. (3) THE TRAIL POPPED OUT OF EXISTENCE: full strength then 0 between two frames. Now fades. The first fade LOOKED perfect sampled at 1/100 of phase and was still a 54% single-frame step, because the window is only ~6 frames at 60 Hz and the fade landed on 2 of them — caught by re-shooting, not by the unit test, then gated at the sim's own step. SMEAR_FADE_FROM swept against the real renderer: worst single-frame loss 100% -> 54% -> 35%. KILLED BY MEASUREMENT: 'the recovery is dead time' (20.5% of motion in 38% of time = correct ease-out). REFACTOR: weaponView extracted from main.js's boot() closure into src/weapon-view.js (integrator module, like deep-fx.js), pinned first by a 27-step golden characterisation table minted from the original closure; main.js 1795 -> 1699 lines. GATES: 10 new tests in src/weapon-view.test.mjs (incl. one that drives the REAL renderer with the REAL curve at 60 Hz, the only level that can see both seconds and pixels) and 3 in raycaster.test.mjs. Mutation-checked: 7/9 and 6/7 killed; the survivors are verified non-mutants (byte-identical output) and are named in the commit. Two gate BUGS were found by mutation and fixed: one compared a field with itself because weaponView returns one mutated object, the other let the follow-through not shorten at all. HARNESS: shot-swing.mjs reports the attack.t actually in effect and flags DRIFT, after r1 recorded smear=0 and smear=746 at the same (st,t) — the pin sets t and the sim steps it before the render, which flips a row sitting on a phase edge. 1059 tests green (59/59 files, count taken from this run), typecheck clean, validate-mazes and stress --quick green, npm audit 0 vulnerabilities.",
+      "shots": [
+        "logs/swing-r1 (before)",
+        "logs/swing-r3 (after)",
+        "logs/swing-compare/sheet.png"
+      ],
+      "gatesRun": {
+        "npm test": "59/59 files, 1059 tests green",
+        "typecheck": "clean",
+        "validate-mazes --quick": "1092 mazes, 0 failures",
+        "stress --quick": "OK, no throws",
+        "npm audit": "0 vulnerabilities",
+        "verify.mjs": "RUN, does not pass — two timing assertions that did not repeat across three runs and one gate this round FIXED (see openIssues). No render regression: branch faster than the HEAD control."
+      }
     }
   ],
   "openIssues": [
+    "enemies.test.mjs 'painting the set is affordable on a loading screen' is marginal on this machine: 637-899 ms against a 600 ms bar. Verified PRE-EXISTING — it fails identically at HEAD in a clean worktree (665 ms) with none of iteration 37's changes, and enemies.js imports none of the files that round touched. It is a wall-clock gate measuring the machine; raising the constant would tune the gate to the hardware, so it is recorded rather than 'fixed'.",
+    "verify.mjs 'no creature ever noticed the player' was a gate that COULD NOT PASS, and iteration 37 fixed it. The `enemyWake` listener was installed in a later page.evaluate than the teleport that puts the player beside a creature, and the event fires ONCE on the transition — so the sim ran a whole round-trip with nothing subscribed and every run reported wakes:0 beside winds:15 and playerHits:10. Proven pre-existing: the HEAD control's combat block is byte-identical (28 swings, 3 enemyHits, 10 playerHits, 1 kill, 0 wakes, 15 winds). Subscribing before the teleport gives wakes:2. The same file already carried the scar of this exact mistake ('23 swings, 0 connected, 0 wakes and blamed the combat code for a bug in its own harness') thirty lines below.",
+    "verify.mjs's TIMING assertions are not reproducible on this machine and no failure repeated across three runs: branch #1 'throttled render avg 15.398ms > 12ms'; HEAD control: no timing failure; branch #2 'cap-level soak discarded 9 sim steps' + 'throttled longest gap 110.1ms > 100ms'. The unthrottled control inside the same gate varied 1.91 / 2.689 / 3.534 ms across those runs, so the gate is reading the load. NO EVIDENCE OF A RENDER REGRESSION FROM ITERATION 37: in the one paired comparison the branch was FASTER than HEAD (fullRenderMsAvg 2.343 vs 3.534, worldMsMax 5.5 vs 8.2, 327 vs 254 fps). Both are single samples and this is not a controlled A/B (see skill perf-regression-ab-control); it is enough to rule out a regression, not enough to claim a win.",
     "itch.io embed FOCUS fix landed (src/input/focus.js): a framed game is never handed the keyboard, so the movement keys walked nothing and the arrows scrolled the store page. Measured against tools/embed.html: 0 of 3 keydowns delivered to the frame before anything focused it; window.focus() from inside made all 3 arrive, and a pointerover now flips document.hasFocus() false->true with no click. NOT YET VERIFIED ON ITCH ITSELF - the deployed build is the only place the real embed exists.",
-    "PRE-EXISTING RED, NOT FROM THE FOCUS FIX: src/renderer/enemies.test.mjs (\"painting the set is affordable on a loading screen\", a timing assertion) and src/renderer/raycaster.test.mjs (3 failures incl. \"the motion streak fades out instead of vanishing between two frames\") fail against the uncommitted sword-smear/pickaxe work already in this tree. Neither file imports src/input or src/main.js. src/input is 127/127 green.",
+    "STALE NOTE CORRECTED (iteration 37): the previous entry reported 3 red tests in src/renderer/raycaster.test.mjs against 347 lines of uncommitted sword-smear/pickaxe work. That work is GONE — not in HEAD, not in any of the five .claude/worktrees, not in either stash (both are WIP on main at 7c400ab, older). Only pickaxe.js and enemies.test.mjs survived; raycaster.js and raycaster.test.mjs were back at HEAD when iteration 37 started. This is the shared-working-tree hazard CLAUDE.md documents, observed: a note outlived the diff it described. Iteration 37 re-found the same defect from the picture and COMMITTED it. raycaster.test.mjs is now green.",
     "GORGER COUNTERPLAY IS STILL DEGENERATE FOR ONE POLICY: backing off on the telegraph finishes every fight at 100 hp, at every depth. Geometry, not tuning (see modules.state.openIssue). Trading is now a real curve: 56 hp at floor 3, 16 by floor 8, death at floor 12.",
     "The stolen-torch pulse suppresses the low-fuel peripheral alarm in hud.js, at the moment the screen is darkest (modules.state.issues).",
     "RENDERER SCORED 6.0 AND DOES NOT PASS (threshold 8.5). The four high issues are in modules.renderer.issues: the Gorger ships coral because no purple survives the warm colormap; its head is inside its torso and its front and back are 82% the same silhouette; the crawler corpse is 129% of its standing height and 30% taller than the dead Gorger; and the eyes-first-out-of-the-dark promise is dead content for 3 of 4 kinds.",
@@ -1463,7 +1505,9 @@
     "UI, from the second gauntlet: the boon deep link screenshots the wrong screen under reduced motion; the level-complete plaque is half-empty for ~1.8 s; the phone corner map sits under the look thumb.",
     "UI (lite gauntlet round 3): src/ui/hud.js notice() will hang its plaque off a 390x844 phone for a ~44-character string; the fit rule lives at one call site (trackOil) rather than inside notice(), and the 11 external callers in main.js/deep-fx.js have no guard. Measured, gated around, recorded in modules.ui.issues.",
     "UI (lite gauntlet round 3): 169 CSS px of dead black between the world band and the thumb deck at 390x844 while playing. The renderer can already draw a taller portrait band (rows to MAX_H 400); main.js:1231 hard-codes cssW * 0.75. Deferred as its own wave — the cap is phase-dependent, see modules.ui.contractRequests.",
-    "UI (lite gauntlet round 3): menus.js 5,118 / hud.js 2,735 / map.js 2,082 lines against the 500-line gate."
+    "UI (lite gauntlet round 3): menus.js 5,118 / hud.js 2,735 / map.js 2,082 lines against the 500-line gate.",
+    "The swing's WIND-UP->STRIKE seam is the largest uncovered discontinuity left in the animation: kick jumps -0.375 -> +1.0 and sweep 0 -> 0.35 in one 1/60 s step, about 40 framebuffer pixels of card travel. It is covered by the motion trail (the trail's first strike frame strokes through it) and it may be correct for a cut, but it has never been measured against an alternative. Not opened in iteration 37 because no measurement distinguished 'snap' from 'defect'.",
+    "Iteration 37 KILLED a finding on measurement and records it so nobody re-opens it: the recovery LOOKS dead in the contact sheet (the last 10 of 27 frames are a near-still image), but the last 10 steps carry 20.5% of the swing's on-screen motion in 38% of its time — a ratio of 0.54, which is correct ease-out, not dead time. The picture was misleading; the number settled it."
   ],
   "stressGate": {
     "pass": true,

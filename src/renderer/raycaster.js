@@ -718,10 +718,137 @@ const SMEAR_STEPS = 64;
 const SMEAR_HALF_MIN = 0.45;
 const SMEAR_HALF_GAIN = 0.85;
 
+/**
+ * How far into the recovery the trail is still drawn, and over how much of that window it fades.
+ *
+ * It used to be one number: the trail was drawn at FULL strength for the first 35% of the recovery
+ * and then not at all, so between two consecutive frames it went from ~750 framebuffer pixels to
+ * zero. A streak that is deleted rather than dissipated reads as a dropped frame — the eye is very
+ * good at the moment something stops existing, and much less good at something getting dimmer. The
+ * last third of the window now thins the dabs and walks the colour down the steel ramp, so the
+ * trail arrives at zero having already become almost nothing.
+ */
+const SMEAR_RECOVER_UNTIL = 0.35;
+/**
+ * …and where in that window the fade begins, as a fraction of it.
+ *
+ * 0.25, CHOSEN AT THE FRAME RATE THE PLAYER SEES AND NOT OFF THE RAMP. The first value here was
+ * 0.6, which draws a curve that is perfectly smooth when you sample the phase finely — and the
+ * player does not sample it finely. The recovery's trail window is about six 60 Hz frames long, so
+ * a fade over the last 40% of it lands on **two** of them, and the real sequence of drawn pixels
+ * was 754 → 341 → 37 → 0: still a 54% step, still a pop. Swept against the real renderer at the
+ * sim's own step, 0.25 puts four frames inside the fade (765 → 753 → 547 → 278 → 105 → 10 → 0) and
+ * takes the worst single-frame loss from 100% of the peak, before any of this, to 35%.
+ *
+ * It keeps the first two frames at full strength on purpose: the recovery's opening frames are
+ * still the end of the cut, and a streak that starts dying there says the blade stopped sooner
+ * than it did.
+ */
+const SMEAR_FADE_FROM = 0.25;
+
+/**
+ * How sharply the tip's path may turn and still be one streak, in degrees.
+ *
+ * A MOTION BLUR IS ONE EXPOSURE, AND AN EXPOSURE CANNOT DOUBLE BACK OVER ITSELF. The trail was
+ * stroked along a fixed window of `SMEAR_POSES` poses whatever those poses were doing, and two
+ * moments of the swing turn almost exactly through 180 degrees: the wind-up reverses into the cut
+ * (tips 3→4→5 turn **172°**), and the cut reverses into the recovery (tips 7→8→9 turn **162°**).
+ * On those frames the stroke ran out along the path and came back over itself, which is what put a
+ * hooked "V" of dabs at the left of the card with no blade anywhere near it.
+ *
+ * Clipping at the fold also fixes a second defect for free, which is why it is one rule and not
+ * two. The trail's drawn length used to be almost independent of how fast the blade was actually
+ * going — 29% variation against the tip's own 105% — so during the recovery a blade moving 3.4
+ * framebuffer pixels per step still drew a 33.7-texel speed streak. Clipped, that step draws 3.2
+ * texels: a slowing blade curls its path back, and a trail that stops at the fold gets shorter
+ * exactly when the blade stops moving. Measured over the eleven frames that carry a trail, the
+ * drawn length's variation goes 29% → 98%, against the tip speed's 105% — it has become a record
+ * of speed instead of a fixed-length decoration.
+ *
+ * 110°, not 90°: the cut's own arc genuinely turns 62° between two poses, and a threshold that
+ * clipped a real corner would shorten the one streak the whole effect exists for.
+ */
+const SMEAR_MAX_TURN_COS = Math.cos((110 * Math.PI) / 180);
+
 /** Scratch for the smear's polyline: the tip path's points and their cumulative arc length. */
 const smearPx = new Float64Array(SMEAR_POSES + 2);
 const smearPy = new Float64Array(SMEAR_POSES + 2);
 const smearPl = new Float64Array(SMEAR_POSES + 2);
+
+/**
+ * Fill `outX`/`outY` with the run of the tip's path that is ONE stroke, ending at (`headX`,
+ * `headY`) and reaching back at most `SMEAR_POSES` poses.
+ *
+ * Walked backwards from the head and stopped at the first fold, so what comes out is always the
+ * most recent unbroken sweep — never the leg before the blade reversed. Exported and pure because
+ * "does the trail double back" and "does it shorten when the blade slows" are arithmetic, and a
+ * screenshot answers either one only by luck: `raycaster.test.mjs` asserts both against the real
+ * tip table without a canvas.
+ *
+ * Allocation-free: the caller owns the arrays and this returns how many points it wrote.
+ * @param {ReadonlyArray<{x:number, y:number}>} tips per-pose tip positions, measured off the art
+ * @param {number} frame the pose being drawn
+ * @param {number} headX where the point is right now, card texels
+ * @param {number} headY
+ * @param {Float64Array} outX at least `SMEAR_POSES + 2` long
+ * @param {Float64Array} outY
+ * @returns {number} points written, always >= 1
+ */
+export function smearPath(tips, frame, headX, headY, outX, outY) {
+  const last = tips.length - 1;
+  const end = frame < last ? frame : last;
+  const backIdx = end - SMEAR_POSES > 0 ? end - SMEAR_POSES : 0;
+  // Walk back from the pose the head belongs to, keeping poses for as long as each older leg
+  // continues the same sweep as the one after it.
+  //
+  // The HEAD is deliberately not part of this decision. It is interpolated toward the NEXT pose, so
+  // at the end of the cut — the frame that connects, the one the whole effect exists for — it leans
+  // toward the first pose of the recovery, which is where the blade turns around. Letting that
+  // 2.8-texel sub-frame leg vote clipped the money frame's fifty-texel sweep down to nothing. The
+  // stroke's direction is a property of the POSES; the head is only where it currently ends.
+  let n = 1;
+  outX[0] = tips[end].x;
+  outY[0] = tips[end].y;
+  let lx = 0;
+  let ly = 0;
+  let haveLeg = false;
+  for (let i = end - 1; i >= backIdx && n < outX.length - 1; i--) {
+    const px = tips[i].x;
+    const py = tips[i].y;
+    const ax = outX[n - 1] - px;
+    const ay = outY[n - 1] - py;
+    const la = Math.sqrt(ax * ax + ay * ay);
+    // A pose the blade did not move through has no direction to compare against, so it is passed
+    // over rather than counted as a turn.
+    if (la > 0.5) {
+      if (haveLeg && (ax * lx + ay * ly) / (la * Math.sqrt(lx * lx + ly * ly)) < SMEAR_MAX_TURN_COS) break;
+      lx = ax;
+      ly = ay;
+      haveLeg = true;
+    }
+    outX[n] = px;
+    outY[n] = py;
+    n++;
+  }
+  // Written head-first above; the stroke is walked tail→head, so reverse in place and put the
+  // interpolated point on the end.
+  for (let a = 0, b = n - 1; a < b; a++, b--) {
+    const tx = outX[a];
+    const ty = outY[a];
+    outX[a] = outX[b];
+    outY[a] = outY[b];
+    outX[b] = tx;
+    outY[b] = ty;
+  }
+  // …unless the pose it belongs to is already there: a head that has not moved off its pose would
+  // add a zero-length segment, and the arc-length walk divides by segment length.
+  if (Math.abs(headX - outX[n - 1]) > 1e-6 || Math.abs(headY - outY[n - 1]) > 1e-6) {
+    outX[n] = headX;
+    outY[n] = headY;
+    n++;
+  }
+  return n;
+}
 
 /**
  * How lit the sword stays on an empty torch.
@@ -3055,13 +3182,20 @@ export function createRaycaster(canvas, options) {
     // The motion smear, stroked BEFORE the blade so the blade always sits on top of its own trail.
     // The sword only: a pickaxe is a heavy tool swung once into stone, and a speed streak behind it
     // would say the opposite of what the weight of the thing is meant to say.
-    if (weapon.tool !== 'pick' && (weapon.st === 2 || (weapon.st === 3 && weapon.phase < 0.35))) {
+    if (weapon.tool !== 'pick' && (weapon.st === 2 || (weapon.st === 3 && weapon.phase < SMEAR_RECOVER_UNTIL))) {
+      // 1 through the cut and the first part of the recovery, then down to 0 by the end of the
+      // window — so the streak dissipates instead of being switched off.
+      const u = weapon.st === 3 ? weapon.phase / SMEAR_RECOVER_UNTIL : 0;
+      // Clamped at 0: the ramp reaches zero exactly at the end of the window, so any widening of
+      // the window would drive it negative and hand `drawSwordSmear` a negative dab radius.
+      const f = u <= SMEAR_FADE_FROM ? 1 : 1 - (u - SMEAR_FADE_FROM) / (1 - SMEAR_FADE_FROM);
+      const fade = f > 0 ? f : 0;
       // How far the card itself has travelled since the tail of the trail was drawn. The smear
       // strokes the tip's path in CARD space; the card has slid under that path in the meantime, so
       // without undoing its travel the tail lands where the card is NOW and the whole streak reads
       // as a cloud floating beside the blade instead of coming off its point.
       const back = Number.isFinite(weapon.sweepBack) ? weapon.sweepBack : sweep;
-      drawSwordSmear(left, top, scale, fi, weapon.phase, base, (sweep - back) * WEAPON_SWEEP * size);
+      drawSwordSmear(left, top, scale, fi, weapon.phase, base, (sweep - back) * WEAPON_SWEEP * size, fade);
     }
 
     const x0 = left < 0 ? 0 : left;
@@ -3107,9 +3241,11 @@ export function createRaycaster(canvas, options) {
    * @param {number} base colormap row (`level << 8`) the weapon is lit at
    * @param {number} travel framebuffer pixels the CARD has slid left since the tail was drawn; the
    *   trail is pushed back along it so the streak stays welded to the point it came off
+   * @param {number} fade 1 while the cut is live, falling to 0 across the end of the trail's
+   *   window; thins the dabs and dims them so the streak dissipates rather than being switched off
    * @returns {void}
    */
-  function drawSwordSmear(left, top, scale, frame, phase, base, travel) {
+  function drawSwordSmear(left, top, scale, frame, phase, base, travel, fade) {
     // Where the point is now, and where it was `SMEAR_POSES` poses ago. `phase` slides the leading
     // end between two table entries so the smear grows and shrinks with the swing rather than
     // stepping once per frame.
@@ -3121,7 +3257,6 @@ export function createRaycaster(canvas, options) {
     const p = phase > 1 ? 1 : phase < 0 ? 0 : phase;
     const headX = tip.x + (next.x - tip.x) * p;
     const headY = tip.y + (next.y - tip.y) * p;
-    const backIdx = frame - SMEAR_POSES > 0 ? frame - SMEAR_POSES : 0;
 
     // The POLYLINE the point actually travelled, not the chord between its ends.
     //
@@ -3133,16 +3268,11 @@ export function createRaycaster(canvas, options) {
     // Walked with arc length so the dabs stay evenly spaced and `u` still means "how far along the
     // trail", and written into two scratch arrays rather than built per frame: this runs on every
     // frame of every swing.
-    let pts = 0;
-    for (let i = backIdx; i <= frame && pts < smearPx.length - 1; i++) {
-      const t = tips[i < tips.length ? i : tips.length - 1];
-      smearPx[pts] = t.x;
-      smearPy[pts] = t.y;
-      pts++;
-    }
-    smearPx[pts] = headX;
-    smearPy[pts] = headY;
-    pts++;
+    // …and only the part of it that is ONE sweep: `smearPath` walks back from the point and stops
+    // where the blade reversed, so a frame on which the cut is turning into the recovery draws the
+    // recovery's few texels rather than the whole cut plus a fold back over itself.
+    const pts = smearPath(tips, frame, headX, headY, smearPx, smearPy);
+    if (pts < 2) return;
     let total = 0;
     for (let i = 1; i < pts; i++) {
       smearPl[i] = total + Math.hypot(smearPx[i] - smearPx[i - 1], smearPy[i] - smearPy[i - 1]);
@@ -3178,9 +3308,11 @@ export function createRaycaster(canvas, options) {
       //
       // And ROUND, not square. Axis-aligned dabs gave the streak a staircase silhouette, which at
       // the card's scale is a visible flight of steps down one edge of it.
-      const half = (SMEAR_HALF_MIN + u * SMEAR_HALF_GAIN) * scale;
+      const half = (SMEAR_HALF_MIN + u * SMEAR_HALF_GAIN) * fade * scale;
       const r2 = half * half;
-      const idx = u > 0.82 ? C.ironHilite : u > 0.5 ? C.ironLight : C.ironBase;
+      // The fade walks the colour DOWN the ramp as well as thinning the dab: a streak that only got
+      // narrower would stay just as bright and read as a wire rather than as something dispersing.
+      const idx = u > 0.82 && fade > 0.6 ? C.ironHilite : u > 0.5 && fade > 0.3 ? C.ironLight : C.ironBase;
       const colour = colormap[base | idx];
       const ax = (px - half) | 0;
       const bx = (px + half) | 0;

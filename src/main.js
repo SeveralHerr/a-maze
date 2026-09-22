@@ -45,10 +45,11 @@ import { createFullscreen, shouldAutoFullscreen } from './input/fullscreen.js';
 import { createFocusGrab, shouldGrabFocus } from './input/focus.js';
 import { createMazeClient } from './maze/client.js';
 
-import { SMEAR_POSES, createRaycaster } from './renderer/raycaster.js';
+import { createRaycaster } from './renderer/raycaster.js';
 import { createTextures } from './renderer/textures.js';
 import { createTilesetTextures, tilesetIndexById, tilesetIndexForLevel } from './renderer/tilesets/index.js';
 import { PICK_SWING_FRAMES, SWORD_FRAMES, startCombatTextures } from './renderer/enemies.js';
+import { weaponView as swingCurve } from './weapon-view.js';
 import { createPost } from './renderer/post.js';
 import { PARTICLE, PARTICLE_COLORS } from './renderer/particles.js';
 
@@ -104,17 +105,6 @@ const MIN_LOAD_S = 0.8;
  * Painting all 66 at once froze the thread for 233 ms and lost eight steps.
  */
 const COMBAT_PAINT_BUDGET = 2;
-
-/**
- * Which painted sword pose belongs to each phase of the swing (`renderer/enemies.js`).
- *
- * Spelled out rather than computed from a range, because the three phases are different lengths in
- * both frames and seconds: the wind-up gets four poses over 0.10 s, the cut four over 0.08 s, and
- * the recovery five over 0.26 s. Pose 0 is the rest position and belongs to no phase.
- */
-const WEAPON_WIND = Object.freeze([1, 2, 3, 4]);
-const WEAPON_CUT = Object.freeze([5, 6, 7, 8]);
-const WEAPON_BACK = Object.freeze([9, 10, 11, 12, 13]);
 
 /**
  * Milliseconds after a fullscreen request during which losing pointer lock does not pause. Chrome
@@ -1366,104 +1356,18 @@ function boot() {
   };
 
   /**
-   * The single weapon view block (New Descent, §4.11), mutated in place like the render view itself.
-   * @type {{st:number, frame:number, phase:number, kick:number}}
-   */
-  const weaponState = { st: 0, frame: 0, phase: 0, kick: 0, sweep: 0, sweepBack: 0, tool: 'sword' };
-
-  /**
    * Which sword frame this moment of the swing shows, and how much recoil goes with it.
    *
-   * The eight painted poses are laid over the attack state machine rather than run on their own
-   * clock, so the frame on screen is always the frame the simulation is actually in — a wind-up the
-   * player can read is only a fair telegraph if it lasts exactly as long as the wind-up does.
+   * The curve itself lives in `src/weapon-view.js`, extracted from this closure so it can be asked
+   * a question without launching Chrome: the quantities it produces — the pose held for three
+   * steps, the card's travel per frame, the difference between a swing that bit and one that did
+   * not — are exactly the quantities an animation is judged on, and while they were computed in
+   * here the only way to read one was to photograph it.
    * @param {GameState} state
    * @returns {{st:number, frame:number, phase:number, kick:number, sweep:number, sweepBack:number, tool:string}}
    */
   function weaponView(state) {
-    const atk = /** @type {any} */ (state).attack;
-    const st = atk ? atk.st | 0 : 0;
-    const t = atk ? atk.t : 0;
-    const S = COMBAT.SWING;
-    let phase = 0;
-    let frame = 0;
-    let kick = 0;
-    // How far across the screen the cut travels, 0..1. The painted poses cannot carry this on their
-    // own: the blade is already at the edge of its 64-texel card at full roll, so sweeping it
-    // further inside the card clips the point off. Sliding the whole card left is what turns a
-    // raised blade into a cut that crosses the view.
-    let sweep = 0;
-    // …and where that slide was `SMEAR_POSES` poses ago. The renderer strokes the blade's trail
-    // along the tip's path in CARD space, but the card itself has moved across the screen since the
-    // tail of that path was drawn — by ~28 px over a strike. Without this the trail is stroked as
-    // though the card had stood still, and what reaches the screen is a white cloud floating beside
-    // the blade instead of a streak coming off its point. main.js owns the curve, so main.js is the
-    // only place the figure can come from.
-    let sweepBack = 0;
-    // `kick` is SIGNED: negative drops the weapon back out of the way, positive drives it up into
-    // the view. The first pass made it 0..1 and the renderer always pushed DOWN, so the strike —
-    // the one frame the player is looking at — shoved the blade off the bottom of the screen.
-    // The fourteen painted poses laid over the attack state machine, so the frame on screen is
-    // always the frame the simulation is in — a wind-up the player can read is only a fair telegraph
-    // if it lasts exactly as long as the wind-up does. Each phase owns a contiguous slice of the
-    // list, and the slice is walked by its own 0..1 progress rather than on a separate clock.
-    if (st === 1) {
-      // Wind-up: poses 1→4, the blade drawn back and up over the shoulder. This is the telegraph,
-      // and it earns the strike that follows by getting out of the way first.
-      phase = S.WIND_UP > 0 ? clamp01(t / S.WIND_UP) : 1;
-      frame = WEAPON_WIND[Math.min(WEAPON_WIND.length - 1, (phase * WEAPON_WIND.length) | 0)];
-      kick = -0.45 * phase;
-    } else if (st === 2) {
-      // Strike: poses 5→8, the four fast frames, the ones that carry the motion smear.
-      phase = S.STRIKE > 0 ? clamp01(t / S.STRIKE) : 1;
-      frame = WEAPON_CUT[Math.min(WEAPON_CUT.length - 1, (phase * WEAPON_CUT.length) | 0)];
-      kick = 1;
-      sweep = 0.35 + 0.65 * phase;
-      // Three poses back is three quarters of the strike; before that the card had not begun to
-      // slide at all, so the tail of the smear belongs at sweep 0.
-      sweepBack = 0.35 + 0.65 * Math.max(0, phase - SMEAR_POSES / WEAPON_CUT.length);
-      if (phase < SMEAR_POSES / WEAPON_CUT.length) sweepBack = 0;
-    } else if (st === 3) {
-      // Recover: poses 9→13 settling back to rest, and the lift decays with them.
-      phase = S.RECOVER > 0 ? clamp01(t / S.RECOVER) : 1;
-      frame = WEAPON_BACK[Math.min(WEAPON_BACK.length - 1, (phase * WEAPON_BACK.length) | 0)];
-      kick = 1 - phase;
-      sweep = (1 - phase) * 0.8;
-      // The recovery only smears through its first third, and over that the card is still near the
-      // end of the cut, so the tail belongs where the strike left it.
-      sweepBack = 1;
-    }
-    weaponState.st = st;
-    weaponState.frame = frame < SWORD_FRAMES ? frame : SWORD_FRAMES - 1;
-    weaponState.phase = phase;
-    weaponState.kick = kick;
-    weaponState.sweep = sweep;
-    weaponState.sweepBack = sweepBack;
-    weaponState.tool = 'sword';
-
-    // A dig overrides the card: the pickaxe is in the hand for `DEEP.DIG_SWING_S` after a wall
-    // falls, and it is what the player has to see, because the wall is already gone. It runs its
-    // own eight frames on its own timer rather than borrowing the sword's state machine — the sword
-    // may be mid-swing at the same moment, and a dig is not a cut.
-    const dig = atk ? atk.dig : 0;
-    if (dig > 0) {
-      const done = clamp01(1 - dig / DEEP.DIG_SWING_S);
-      weaponState.tool = 'pick';
-      weaponState.st = 2;
-      weaponState.phase = done;
-      weaponState.frame = Math.min(PICK_SWING_FRAMES - 1, (done * PICK_SWING_FRAMES) | 0);
-      // The card drives forward into the blow and settles back out of it: the same signed kick the
-      // sword uses, so the two tools share one language of recoil.
-      weaponState.kick = done < 0.55 ? done / 0.55 : (1 - done) / 0.45;
-      // …and the card slides ACROSS the view and back, peaking on the blow. The wall a dig breaks
-      // is dead ahead, at the middle of the screen; with the card parked where it rests, the head
-      // came down at 82% of the screen's width and the hole opened at 50%, so the tool and its
-      // effect were in two different places. Out and back, because a pick is swung and recovered,
-      // not carried through like a cut.
-      weaponState.sweep = Math.sin(Math.PI * done) * 0.8;
-      weaponState.sweepBack = weaponState.sweep;
-    }
-    return weaponState;
+    return swingCurve(/** @type {any} */ (state).attack, SWORD_FRAMES, PICK_SWING_FRAMES);
   }
 
   /** The tick action, reused: the reducer allocates nothing per step and neither should we. */

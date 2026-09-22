@@ -22,7 +22,7 @@ import assert from 'node:assert/strict';
 import v8 from 'node:v8';
 import vm from 'node:vm';
 
-import { SMEAR_POSES, createRaycaster } from './raycaster.js';
+import { SMEAR_POSES, createRaycaster, smearPath } from './raycaster.js';
 import { createTextures } from './textures.js';
 import { C, PALETTE } from './palette.js';
 import { POSES, PREVIEW_TORCHES, buildPreviewMaze, previewItems } from './preview-scene.js';
@@ -2441,5 +2441,165 @@ test('combat: the enemy pass allocates nothing per frame once it has run once', 
   // 400 frames of 40 enemies. The index is rebuilt EVERY frame here (§4.11), which is only legal
   // because the population is capped — so this is the test that the rebuild really is free.
   assert.ok(grew < 200 * 1024, `enemy rendering grew the heap by ${(grew / 1024).toFixed(1)} kB over 400 frames`);
+  rc.dispose();
+});
+
+/**
+ * ## A blur is ONE EXPOSURE, and an exposure cannot double back over itself
+ *
+ * The trail was stroked along a fixed window of `SMEAR_POSES` poses whatever those poses were
+ * doing — and the swing reverses direction twice. Measured off the real tip table: the wind-up
+ * turning into the cut is a **172°** fold (tips 3→4→5) and the cut turning into the recovery is
+ * **162°** (tips 7→8→9). On those frames the stroke ran out along the path and came straight back
+ * over itself, which is what put a hooked "V" of dabs at the left edge of the card with no blade
+ * anywhere near it.
+ *
+ * Asserted over every pose the trail is ever drawn on, derived from the pose lists rather than
+ * from a hand-picked frame: the fold arrives at the two frames nobody transcribes.
+ */
+test('combat: the motion streak never folds back over itself', () => {
+  const tips = combat.tips;
+  const outX = new Float64Array(SMEAR_POSES + 2);
+  const outY = new Float64Array(SMEAR_POSES + 2);
+  let worst = { deg: 0, frame: -1 };
+  let sawSomething = 0;
+  for (let frame = 0; frame < tips.length; frame++) {
+    const n = smearPath(tips, frame, tips[frame].x, tips[frame].y, outX, outY);
+    assert.ok(n >= 1, `frame ${frame}: the path is never empty`);
+    if (n >= 2) sawSomething++;
+    for (let i = 2; i < n; i++) {
+      const ax = outX[i - 1] - outX[i - 2];
+      const ay = outY[i - 1] - outY[i - 2];
+      const bx = outX[i] - outX[i - 1];
+      const by = outY[i] - outY[i - 1];
+      const la = Math.hypot(ax, ay);
+      const lb = Math.hypot(bx, by);
+      if (la < 0.5 || lb < 0.5) continue;
+      const deg = (180 / Math.PI) * Math.acos(Math.max(-1, Math.min(1, (ax * bx + ay * by) / (la * lb))));
+      if (deg > worst.deg) worst = { deg, frame };
+    }
+  }
+  // A floor on the sample, so a builder that made `smearPath` return one point for everything
+  // could not pass this vacuously — nothing folds if nothing is drawn.
+  assert.ok(sawSomething >= 8, `only ${sawSomething} poses produced a path of two points or more`);
+  assert.ok(worst.deg <= 115, `the trail turns ${worst.deg.toFixed(0)}° at pose ${worst.frame}; a blur cannot fold back`);
+
+  // …and wherever it starts, the stroke ENDS AT THE POINT. The head is interpolated between two
+  // poses, so it is the one part of the path that is not in the tip table, and a builder that
+  // dropped it would leave the streak stopping short of the blade by up to a whole pose — which is
+  // the detached-cloud defect the trail has already been fixed for twice.
+  for (let frame = 1; frame < tips.length - 1; frame++) {
+    const hx = tips[frame].x + (tips[frame + 1].x - tips[frame].x) * 0.5;
+    const hy = tips[frame].y + (tips[frame + 1].y - tips[frame].y) * 0.5;
+    const n = smearPath(tips, frame, hx, hy, outX, outY);
+    assert.ok(
+      Math.abs(outX[n - 1] - hx) < 1e-6 && Math.abs(outY[n - 1] - hy) < 1e-6,
+      `pose ${frame}: the stroke ends at (${outX[n - 1]}, ${outY[n - 1]}), not at the point (${hx}, ${hy})`,
+    );
+  }
+});
+
+/**
+ * ## A trail is a record of SPEED, and this one was a fixed-length decoration
+ *
+ * Its drawn length used to vary by 29% across the eleven frames that carry it while the tip's own
+ * speed varied by 105% — so on the recovery frames a blade moving 3.4 framebuffer pixels per step
+ * still drew a 33.7-texel speed streak, about ten texels of trail for every pixel the point
+ * actually moved. Clipping at the fold couples the two for free: a slowing blade curls its path
+ * back, so the stroke that stops at the fold gets shorter exactly when the blade stops moving.
+ *
+ * The claim is per POSE, not pooled: the player sees one frame at a time, so the worst frame is
+ * the one the promise is about.
+ */
+test('combat: the streak is a record of speed — a near-still blade draws a short trail', () => {
+  const tips = combat.tips;
+  const outX = new Float64Array(SMEAR_POSES + 2);
+  const outY = new Float64Array(SMEAR_POSES + 2);
+  const len = (n) => {
+    let L = 0;
+    for (let i = 1; i < n; i++) L += Math.hypot(outX[i] - outX[i - 1], outY[i] - outY[i - 1]);
+    return L;
+  };
+  /** How far the point moved between the pose before this one and this one. */
+  const stepOf = (f) => (f <= 0 ? 0 : Math.hypot(tips[f].x - tips[f - 1].x, tips[f].y - tips[f - 1].y));
+  let worst = { ratio: 0, frame: -1 };
+  let fastest = { len: 0, frame: -1 };
+  for (let frame = 1; frame < tips.length; frame++) {
+    const L = len(smearPath(tips, frame, tips[frame].x, tips[frame].y, outX, outY));
+    const moved = stepOf(frame);
+    if (moved > 12 && L > fastest.len) fastest = { len: L, frame };
+    // Only the poses that barely moved: a fast pose is ALLOWED a long trail, that is the point.
+    if (moved > 6) continue;
+    const ratio = L / Math.max(0.5, moved);
+    if (ratio > worst.ratio) worst = { ratio, frame };
+  }
+  assert.ok(fastest.frame >= 0, 'the swing has at least one genuinely fast pose to compare against');
+  // Derived from what the geometry can achieve, not from the number that was wrong: the trail
+  // reaches back at most `SMEAR_POSES` poses, so on a pose that moved d texels an honest stroke is
+  // at most a few multiples of d. 6:1 leaves room for a pose whose predecessor moved further
+  // without licensing the 10:1 the unclipped window produced.
+  assert.ok(worst.ratio <= 6, `pose ${worst.frame} draws ${worst.ratio.toFixed(1)} texels of trail per texel of motion`);
+  // …and the fast poses must still get a long one, or "short trails" is satisfied by no trail.
+  assert.ok(fastest.len >= 25, `the fastest pose only draws ${fastest.len.toFixed(1)} texels of trail`);
+});
+
+/**
+ * ## The trail must DISSIPATE, not be switched off
+ *
+ * It was drawn at full strength for the first 35% of the recovery and at nothing thereafter, so
+ * between two consecutive frames it went from ~750 framebuffer pixels to zero. The eye is very good
+ * at the moment something stops existing and much less good at something getting dimmer, so the
+ * pop read as a dropped frame.
+ *
+ * Measured on the drawn pixels rather than on the constant, because a fade written into a number
+ * and not into the dabs is a comment.
+ */
+test('combat: the motion streak fades out instead of vanishing between two frames', () => {
+  const maze = room();
+  const { rc } = makeRenderer();
+  rc.setCombatTextures(combat);
+  const view = makeView(maze, { player: { x: 1.5, y: 2.5, angle: 0 } });
+  const frame = 9;
+  /** Smear pixels drawn at one point of the recovery's trail window. */
+  const at = (phase) => {
+    /** @type {any} */ (view).weapon = { st: 3, frame, phase, kick: 0, sweep: 0, sweepBack: 0 };
+    rc.render(view);
+    return rc.stats().smear;
+  };
+  const early = at(0.02);
+  assert.ok(early > 40, `the trail is drawn early in the recovery (${early} px)`);
+  // Walked in PHASE, which is the only clock the renderer has: it is handed `weapon.phase` and has
+  // no idea how many seconds a recovery lasts (that number lives in `state/balance.js`, which a
+  // renderer test may not reach for). So the claim is about the SHAPE of the curve, stated in
+  // phase, and it holds at any recovery length.
+  const curve = [];
+  for (let k = 0; k <= 100; k++) curve.push({ phase: k / 100, px: at(k / 100) });
+  const peak = Math.max(...curve.map((c) => c.px));
+  const drawn = curve.filter((c) => c.px > 0);
+  const lastDrawn = drawn[drawn.length - 1];
+
+  assert.equal(at(0.999), 0, 'the trail is gone by the end of the recovery');
+  assert.ok(peak > 200, `the trail has a real peak to fade from (${peak} px)`);
+
+  // THE ANTI-POP ASSERTION. Before the fade, the last phase that drew a trail drew ALL of it —
+  // ~750 px at one phase and 0 at the next. The last thing on screen has to be a remnant.
+  assert.ok(
+    lastDrawn.px < peak * 0.1,
+    `the last trail drawn is ${lastDrawn.px} px against a peak of ${peak} (at phase ${lastDrawn.phase})`,
+  );
+
+  // …and once it has begun to go, it only ever goes. The start of the fade is found from the curve
+  // rather than transcribed from the renderer's constant — a gate that hard-codes where the fade
+  // begins stops describing it the moment the window moves.
+  const fadeStart = curve.findIndex((c) => c.px > 0 && c.px < peak * 0.95);
+  assert.ok(fadeStart > 0, 'the trail spends some of the window at full strength before it fades');
+  for (let k = fadeStart + 1; k < curve.length; k++) {
+    assert.ok(
+      curve[k].px <= curve[k - 1].px,
+      `the trail grew back at phase ${curve[k].phase} (${curve[k - 1].px} → ${curve[k].px})`,
+    );
+  }
+  // The flat part before the fade is allowed its sub-1% wobble — the head interpolates toward the
+  // next pose within a single frame, so the streak genuinely lengthens as the blade travels.
   rc.dispose();
 });

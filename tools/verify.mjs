@@ -1278,6 +1278,34 @@ try {
     enemies: window.__game.state().enemies.length,
   }));
   await sleep(600);
+  // ── Listen BEFORE doing the thing that is listened for ──────────────────────────────────────
+  //
+  // This block used to sit *after* the teleport below, and `no creature ever noticed the player`
+  // was therefore a gate that could not pass. `enemyWake` fires ONCE, on the transition, and the
+  // teleport is its own `page.evaluate` — so the sim ran for a whole round-trip with the player
+  // standing next to the creature and nothing subscribed. Every run reported `wakes: 0` beside
+  // `winds: 15` and `playerHits: 10`, which is a creature that has very plainly noticed you.
+  //
+  // The same file already carries the scar of this exact mistake thirty lines down ("the gate then
+  // reported 23 swings, 0 connected, 0 wakes and blamed the combat code for a bug in its own
+  // harness"), which is the tell: a failure this counter-intuitive is the harness until proven
+  // otherwise, and the fix is ordering, not tolerance.
+  /** @type {any} */
+  const combatSeen = { swings: 0, enemyHits: 0, playerHits: 0, kills: 0, wakes: 0, winds: 0 };
+  await page.evaluate((seen) => {
+    window.__combat = { ...seen };
+    window.__combatOff = window.__game.subscribe((s) => {
+      for (const ev of s.events) {
+        if (ev.type === 'swing') window.__combat.swings++;
+        else if (ev.type === 'enemyHit') {
+          window.__combat.enemyHits++;
+          if (ev.killed) window.__combat.kills++;
+        } else if (ev.type === 'playerHit') window.__combat.playerHits++;
+        else if (ev.type === 'enemyWake') window.__combat.wakes++;
+        else if (ev.type === 'enemyWind') window.__combat.winds++;
+      }
+    });
+  }, combatSeen);
   await page.evaluate(() => {
     // Stand in front of a creature and hold the button: the whole combat loop in one gesture.
     const g = window.__game;
@@ -1323,22 +1351,6 @@ try {
     p.angle = Math.atan2(e.y - p.y, e.x - p.x);
     p.pangle = p.angle;
   });
-  /** @type {any} */
-  const combatSeen = { swings: 0, enemyHits: 0, playerHits: 0, kills: 0, wakes: 0, winds: 0 };
-  await page.evaluate((seen) => {
-    window.__combat = { ...seen };
-    window.__combatOff = window.__game.subscribe((s) => {
-      for (const ev of s.events) {
-        if (ev.type === 'swing') window.__combat.swings++;
-        else if (ev.type === 'enemyHit') {
-          window.__combat.enemyHits++;
-          if (ev.killed) window.__combat.kills++;
-        } else if (ev.type === 'playerHit') window.__combat.playerHits++;
-        else if (ev.type === 'enemyWake') window.__combat.wakes++;
-        else if (ev.type === 'enemyWind') window.__combat.winds++;
-      }
-    });
-  }, combatSeen);
   // ── The HOLD seam, before the fight proper ────────────────────────────────────────────────
   // The sword is a hold, not an edge (§4.11): `stepSword` swings again while `input.attackHeld`
   // is true. That flag reaches the reducer through `main.js`'s `pollFrame()`, and for the whole

@@ -1586,6 +1586,26 @@ during every exchange would make fighting free. The struck creature is thrown `C
 tiles/second along the blow for `KNOCKBACK_TIME`, and the player's camera takes
 `HIT_SHAKE_DEALT` (or `KILL_SHAKE`).
 
+#### The swing curve — `src/weapon-view.js`
+
+- **`weaponView(attack, maxFrame, pickFrames)`** turns the simulation's `AttackState` into the card
+  the renderer blits. Integrator code in its own root-level module, like `deep-fx.js`, and extracted
+  from `main.js`'s `boot()` closure for the same reason: the animation is a pure function of
+  `AttackState` plus `COMBAT.SWING`, and while it lived inside a 1,700-line closure the only way to
+  ask it a question was to launch Chrome and photograph the answer. Node-safe, allocation-free (one
+  mutated object, like the render view).
+- **The recovery reads `attack.hits`; the wind-up and the cut must not.** A swing that connected is
+  *checked*: `kick` rebounds by `BITE_RECOIL` and the follow-through's `sweep` is cut short, both
+  decaying over `BITE_SECONDS` (quadratically, so the check is hardest on the frame the blow lands).
+  Before this the card was the one part of a fight that could tell the player nothing — `weaponView`
+  read `st`, `t` and `dig` and nothing else, so a swing that split a crawler and a swing that hit
+  the dark produced byte-identical card motion at all 27 steps of the cycle, while the audio has
+  voiced the two differently since the mode shipped and the world already answered with hitstop,
+  shake, a flash and sparks. It lands in the recovery *and only there* because `combat.js` resolves
+  the strike window once, at the strike→recover transition: `hits` is 0 through both earlier phases,
+  so the player finds out that the blade bit on exactly the frame the blade does. The recoil does
+  not scale with how many things were cut — one crawler and three are the same blow to the arm.
+
 #### Renderer
 
 - `RenderView` gains `enemies:Enemy[]` (`NO_ENEMIES` outside combat) and
@@ -1597,6 +1617,23 @@ tiles/second along the blow for `KNOCKBACK_TIME`, and the player's camera takes
   itself has slid ~28 px across the screen underneath it, so the trail detaches from the blade and
   reads as a separate white cloud. It is the card's own travel, handed to the pass that has to
   undo it.
+- **The motion trail is one exposure, and stops at the fold.** `smearPath(tips, frame, headX,
+  headY, outX, outY)` (exported, pure, allocation-free) walks back from the point and stops where
+  the tip's path turns past `SMEAR_MAX_TURN_COS` (110°), so the stroke is always the most recent
+  unbroken sweep. The swing reverses twice — tips 3→4→5 turn **172°** as the wind-up becomes the
+  cut, tips 7→8→9 turn **162°** as the cut becomes the recovery — and without the clip the stroke
+  ran out along the path and came back over itself, leaving a hooked "V" of dabs at the left of the
+  card with no blade near it. It fixes a second defect in the same rule, which is why it is one and
+  not two: the drawn length used to vary 29% while the tip's own speed varied 105%, so a recovery
+  frame whose blade moved 3.4 px still drew a 33.7-texel speed streak; clipped, that frame draws
+  3.2, because a slowing blade curls its path back. The trail is a record of speed again.
+- **…and it dissipates rather than being switched off.** It is drawn through the first
+  `SMEAR_RECOVER_UNTIL` (0.35) of the recovery and fades from `SMEAR_FADE_FROM` (0.25) of that
+  window, thinning the dabs and walking them down the steel ramp. The constant is picked at the
+  frame rate the player samples, not off the ramp: the window is about six 60 Hz frames, so the
+  first attempt's fade over the last 40% landed on **two** of them and the real sequence was
+  754 → 341 → 37 → 0, still a 54% step. At 0.25 four frames are inside the fade and the worst
+  single-frame loss is 35%, against 100% before any of it.
 - **Enemies go through the sprite spatial index like everything else.** `raycaster.js` holds a third
   `createSpriteIndex()` and **rebuilds it every frame** — which is legal precisely because the
   population is capped at `COMBAT.MAX_ENEMIES` (40) rather than by the level: the rebuild is
