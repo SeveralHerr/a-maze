@@ -486,38 +486,96 @@ try {
   //
   // The PLAYER walks to the item, rather than the item being dragged in front of the player: the
   // renderer's item spatial index is built when the level is installed and is NOT rebuilt when an
-  // item's coordinates change, so a moved item is queried at the bucket it used to be in and
-  // simply is not drawn. The first version of this shot did move it — and photographed a nearby
-  // oil flask instead, while the subject check (which only asked where the item *was*) passed.
-  await shot(page, 'pickaxe-item', '5 pickaxe', () => {
-    const S = window.__stage;
-    S.steady();
-    S.clear();
-    const s = window.__game.state();
-    const { tiles, width } = s.levelData.maze;
-    const pick = s.levelData.items.find((i) => i.kind === 'pick' && !i.taken);
-    if (!pick) return { ok: false, why: 'this floor has no pickaxe item' };
-    // Stand back down whichever open direction has room, looking at it.
-    const px = Math.floor(pick.x);
-    const py = Math.floor(pick.y);
-    let best = null;
-    for (let d = 0; d < 4; d++) {
-      let n = 0;
-      while (n < 3 && tiles[(py + S.DY[d] * (n + 1)) * width + px + S.DX[d] * (n + 1)] === 0) n++;
-      if (best === null || n > best.n) best = { d, n };
+  // item's coordinates change, so a moved item is queried at the bucket it used to be in and simply
+  // is not drawn. The first version of this shot did move it — and photographed a nearby oil flask
+  // instead, while the subject check (which only asked where the item *was*) passed.
+  //
+  // And the player BREAKS IN first, because a pickaxe is only ever found inside a secret chamber.
+  // On this floor the pick sits at (42.5, 51.5) in a three-tile alcove sealed at one end, with a
+  // flask and a gem on the tiles either side of it. Every earlier version of this shot stood the
+  // camera INSIDE that sealed chamber — a place no player can be — and, standing a tile from each
+  // of them, collected one: the HUD popped a cyan "+300" across the middle of the world band,
+  // directly over the subject, in every picture the shot ever produced. Searching harder for a
+  // clean camera position found none, in any of the four directions, at any distance, because there
+  // is none: the room is three tiles long and all three have loot on them. The camera has to be
+  // outside, and the way outside is through the seal.
+  if (want('pickaxe-item')) {
+    await page.evaluate(() => {
+      window.__gemsBefore = window.__game.state().run.gems;
+      window.__brokeIn = false;
+    });
+    const opened = await page.evaluate(() => {
+      const S = window.__stage;
+      S.steady();
+      S.clear();
+      const s = window.__game.state();
+      const { tiles, width } = s.levelData.maze;
+      const pick = s.levelData.items.find((i) => i.kind === 'pick' && !i.taken);
+      if (!pick) return { ok: false, why: 'this floor has no pickaxe item' };
+      const px = Math.floor(pick.x);
+      const py = Math.floor(pick.y);
+      // Walk out along each axis until the chamber's seal turns up (TILE.CRACKED === 2).
+      for (let d = 0; d < 4; d++) {
+        for (let n = 1; n <= 4; n++) {
+          const tx = px + S.DX[d] * n;
+          const ty = py + S.DY[d] * n;
+          const t = tiles[ty * width + tx];
+          if (t === 0) continue;
+          if (t !== 2) break; // solid rock this way
+          // Stand in the corridor on the FAR side of the seal, facing it, inside the sword's reach.
+          if (tiles[(ty + S.DY[d]) * width + tx + S.DX[d]] !== 0) break;
+          S.place(tx + 0.5 + S.DX[d] * 1.1, ty + 0.5 + S.DY[d] * 1.1, Math.atan2(-S.DY[d], -S.DX[d]));
+          window.__brokeIn = true;
+          return { ok: true, seal: [tx, ty], d, pickAt: [pick.x, pick.y] };
+        }
+      }
+      return { ok: false, why: "no seal on the pickaxe's chamber" };
+    });
+    if (opened.ok) {
+      // Two real sword blows: cracked -> crumbling -> through, the way a player opens one.
+      for (let k = 0; k < 2; k++) {
+        await page.evaluate(() => window.__game.input.inject({ pressed: ['attack'] }));
+        await sleep(120);
+        await page.evaluate(() => window.__game.input.clear());
+        await sleep(700);
+      }
     }
-    if (best === null || best.n < 1) return { ok: false, why: 'the pickaxe is in a pocket with no approach' };
-    const back = Math.min(best.n, 1.6);
-    S.place(px + 0.5 + S.DX[best.d] * back, py + 0.5 + S.DY[best.d] * back, Math.atan2(-S.DY[best.d], -S.DX[best.d]));
-    s.run.picks = 2;
-    // Far enough back that the pickup radius (0.75 tiles) cannot swallow it before the shutter.
-    return { ...S.inView(pick.x, pick.y, 3), picks: s.run.picks, taken: pick.taken };
-  }, 450, () => {
-    const s = window.__game.state();
-    const pick = s.levelData.items.find((i) => i.kind === 'pick');
-    // It must still be ON THE FLOOR in the frame that was shot, not already collected.
-    return { ok: pick !== undefined && pick.taken === false, stillOnFloor: pick ? !pick.taken : false };
-  });
+    await shot(page, 'pickaxe-item', '5 pickaxe', () => {
+      const S = window.__stage;
+      const s = window.__game.state();
+      const pick = s.levelData.items.find((i) => i.kind === 'pick' && !i.taken);
+      if (!pick) return { ok: false, why: 'the pickaxe was collected before the shutter' };
+      // Stand back off the opening, clear of every OTHER pickup by more than `WORLD.PICKUP_RADIUS`
+      // (0.75) — the camera is stationary, so its swept segment is a point and 0.85 is the margin.
+      const p = s.player;
+      const ax = Math.cos(p.angle);
+      const ay = Math.sin(p.angle);
+      let best = null;
+      for (let back = 0; back <= 2.5; back += 0.2) {
+        const cx = p.x - ax * back;
+        const cy = p.y - ay * back;
+        if (s.levelData.maze.tiles[Math.floor(cy) * s.levelData.maze.width + Math.floor(cx)] !== 0) break;
+        if (s.levelData.items.some((i) => !i.taken && i !== pick && Math.hypot(i.x - cx, i.y - cy) < 0.85)) continue;
+        if (Math.hypot(pick.x - cx, pick.y - cy) < 0.85) continue;
+        // The CLOSEST legal position, not the farthest: stepping back until nothing could be
+        // collected also stepped the subject to 3.5 tiles, past the range the check calls in view.
+        // Clear of the hoard is a constraint; being able to see the thing is the point.
+        best = { cx, cy };
+        break;
+      }
+      if (best === null) return { ok: false, why: 'no camera position outside the chamber is clear of its hoard' };
+      S.place(best.cx, best.cy, p.angle);
+      s.run.picks = 2;
+      return { ...S.inView(pick.x, pick.y, 3.4), picks: s.run.picks, taken: pick.taken, brokeIn: window.__brokeIn };
+    }, 700, () => {
+      const s = window.__game.state();
+      const pick = s.levelData.items.find((i) => i.kind === 'pick');
+      // It must still be ON THE FLOOR in the frame that was shot, not already collected — and no
+      // OTHER pickup may have been collected either, or the score pop is across the subject.
+      const gems = s.run.gems;
+      return { ok: pick !== undefined && pick.taken === false && gems === window.__gemsBefore, stillOnFloor: pick ? !pick.taken : false, gems };
+    });
+  }
 
   // 5b ── Dig: the wall at the end of a corridor, through the real action, mid-dust.
   if (want('pickaxe-dig')) {
@@ -663,11 +721,27 @@ try {
     await sleep(120);
     await page.evaluate(() => window.__game.input.clear());
     await sleep(700);
+    // Step BACK off the wall before the shutter. The blow has to be struck from inside the sword's
+    // 1.55-tile reach, but at 0.9 tiles one 64-texel wall covers the whole frame and its fracture
+    // reads as mud — the shot was a picture of a texture magnified past the scale its detail was
+    // drawn for, which is the same mistake as reviewing sprite art at sheet scale, upside down.
+    await page.evaluate(() => {
+      const p = window.__game.state().player;
+      p.x = p.px = p.x - Math.cos(p.angle) * 0.75;
+      p.y = p.py = p.y - Math.sin(p.angle) * 0.75;
+    });
     await shot(page, 'secret-crumbling', '7 secret chamber', () => {
       const look = window.__stage.lookingAt(3);
-      return { ok: look.tile === 4, ...look };
-    }, 100);
-    // 7c ── and the second: through, with the hoard in view.
+      return { ok: look.tile === 4 && look.d > 1.1, ...look };
+    }, 160);
+    // 7c ── and the second: through, with the hoard in view. Back inside the sword's reach first.
+    await page.evaluate(() => {
+      const S = window.__stage;
+      const p = window.__game.state().player;
+      const look = S.lookingAt(3);
+      p.x = p.px = p.x + Math.cos(p.angle) * Math.max(0, look.d - 0.9);
+      p.y = p.py = p.y + Math.sin(p.angle) * Math.max(0, look.d - 0.9);
+    });
     await page.evaluate(() => window.__game.input.inject({ pressed: ['attack'] }));
     await sleep(120);
     await page.evaluate(() => window.__game.input.clear());
