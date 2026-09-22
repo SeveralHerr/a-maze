@@ -28,7 +28,8 @@ import {
 } from './enemies.js';
 import { PALETTE_RGB, PALETTE_SIZE, RAMPS } from './palette.js';
 import { modelSwordTip } from './sword.js';
-import { SIZE } from './textures.js';
+import { SIZE, createTextures } from './textures.js';
+import { FLAME_ART } from './enemies.js';
 
 /** Painted once: it is ~100 ms, and every test below reads the same set. */
 const SET = createCombatTextures();
@@ -496,4 +497,51 @@ test('the pickaxe is forged iron, not a white crescent, and the sword still outs
     assert.ok(p.topShare <= 0.3, `${(p.topShare * 100) | 0}% of pick pose ${i}'s steel is the ramp's top two steps: it is a white silhouette`);
     assert.ok(p.midShare >= 0.3, `only ${(p.midShare * 100) | 0}% of pick pose ${i}'s steel is between the outline and the glint: the head has no middle`);
   }
+});
+
+/**
+ * ## The torch you are chasing is not dungeon furniture
+ *
+ * A stolen torch is the one thing on the floor a player has to go and find, and in the shot of the
+ * theft it was out-sized by a sconce bolted to the wall behind it. Measured as ART — the fire
+ * texels on each card, scaled by the size that card is drawn at, which is a size in world tiles and
+ * owes nothing to where either happened to be standing:
+ *
+ *   wall sconce   0.375 tiles tall,  85.7 milli-tiles² of fire
+ *   stolen torch  0.211 tiles tall,  17.6 milli-tiles²  — 56% of the height, a fifth of the fire
+ *
+ * A flame smaller than the scenery reads as scenery. Height is what is gated, because height is
+ * what a player reads down a corridor; the area follows it.
+ *
+ * Measured in world units on purpose. The first attempt at this compared the two in a rendered
+ * scene by diffing whole frames, and scored the sconce 96334 against the carried flame's 413 —
+ * a true measurement of how far the sconce's LIGHT reaches and no measurement at all of how big
+ * its fire is.
+ */
+test('the stolen torch burns as big as a wall sconce, in world tiles', () => {
+  const fire = new Set([...RAMPS.fire]);
+  /** Height in world tiles of the fire on a card drawn at `scale`, ignoring its stippled halo. */
+  const flameHeight = (/** @type {any} */ tex, /** @type {number} */ scale) => {
+    let y0 = SIZE;
+    let y1 = -1;
+    let n = 0;
+    for (let y = 0; y < SIZE; y++) {
+      for (let x = 0; x < SIZE; x++) {
+        const i = (y << 6) | x;
+        if (!fire.has(tex.indices[i])) continue;
+        if (tex.stipple !== null && tex.stipple[i] === 1) continue;
+        n++;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+      }
+    }
+    assert.ok(n > 80, `only ${n} fire texels on this card`);
+    return ((y1 - y0 + 1) / SIZE) * scale;
+  };
+  const sconce = flameHeight(createTextures().torch[0], 1);
+  const stolen = flameHeight(SET.flame[0], FLAME_ART.scale);
+  assert.ok(
+    stolen >= sconce * 0.95,
+    `the stolen torch burns ${stolen.toFixed(3)} tiles tall against a wall sconce's ${sconce.toFixed(3)}: the thing the player is chasing reads as furniture`,
+  );
 });

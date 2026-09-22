@@ -174,7 +174,15 @@ export const ENEMY_ART = Object.freeze(
  * the three into a vertical offset; they live here for the reason `ENEMY_ART` does.
  * @type {Readonly<{scale:number, footRow:number, carryRow:number}>}
  */
-export const FLAME_ART = Object.freeze({ scale: 0.5, footRow: FLAME_FOOT_ROW, carryRow: THIEF_CARRY_ROW });
+/**
+ * The stolen torch's card, and how big it is drawn in the world.
+ *
+ * 0.9, not 0.5. At 0.5 the flame the player has to chase stood 0.211 world tiles tall against a
+ * wall sconce's 0.375 — 56% of the height and a fifth of the fire of a piece of dungeon furniture,
+ * and a flame smaller than the scenery reads as scenery. `raycaster.js` derives the card's vertical
+ * offset from this scale, so the flame stays on the Pilferer's raised hands at any size.
+ */
+export const FLAME_ART = Object.freeze({ scale: 0.9, footRow: FLAME_FOOT_ROW, carryRow: THIEF_CARRY_ROW });
 
 /**
  * The combat art set.
