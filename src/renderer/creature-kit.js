@@ -12,7 +12,7 @@
  * Node-safe and deterministic: no DOM, no randomness of its own.
  */
 
-import { C } from './palette.js';
+import { C, PALETTE_GLOW } from './palette.js';
 import { tube } from './models.js';
 import { SIZE, h01, putClip } from './textures.js';
 
@@ -48,6 +48,16 @@ import { SIZE, h01, putClip } from './textures.js';
  * @property {ReadonlyArray<Material>} mats
  * @property {boolean} shadows   self-shadowing (the expensive half of a frame's paint)
  * @property {number} contact    radius, model texels, of the solid contact shadow
+ * @property {number} gaitMax    the largest mean consecutive-gait-frame silhouette IoU this kind's
+ *   walk may show, averaged over one view and taken at its WORST view. Declared per kind rather
+ *   than shared because the four do not make the same promise: the Pilferer scampers (0.801) and
+ *   the wraith deliberately drifts with no legs at all (0.930), so one number over all of them
+ *   either exempts the walkers or forbids the drifter. A kind above its own bound is SLIDING down
+ *   the corridor with its limbs moving, which is what the Gorger shipped doing at 0.949
+ * @property {number} viewMax    the largest front-vs-back silhouette IoU this kind may show. A
+ *   creature that looks the same coming and going tells the player nothing about which way it is
+ *   facing. Per kind for the same reason: a hooded column has almost no front/back asymmetry to
+ *   give (0.913) and a six-legged crawler has plenty (0.710)
  * @property {(gait:number, action:number, fall:number) => Mesh} mesh  the posed mesh, already
  *   scaled to fill the card; `fall` > 0 asks for the dying / dead body
  * @property {(ramp:Uint8Array, t:number, x:number, y:number) => number} pick  ramp quantiser
@@ -203,6 +213,22 @@ export function pitchMesh(m, angle, py, pz) {
 }
 
 /**
+ * Raise or drop a mesh along y, in place.
+ *
+ * The primitive `scale`/`pitch`/`roll`/`spin` left out, and the one a **gait bob** needs: a heavy
+ * creature's mass rises and falls over its planted limbs, so the torso (and everything hung on it)
+ * moves while the feet stay where they were put. Normals are unchanged — a translation does not
+ * turn a surface.
+ * @param {Mesh} m
+ * @param {number} dy texels, positive = up
+ * @returns {Mesh} the same mesh
+ */
+export function liftMesh(m, dy) {
+  for (let i = 1; i < m.p.length; i += 3) m.p[i] += dy;
+  return m;
+}
+
+/**
  * Append one mesh to another (vertex indices rebased).
  * @param {Mesh} into
  * @param {Mesh} part
@@ -321,12 +347,22 @@ export const SHADOW_INDEX = C.void;
  * @param {number} cx texel column of the head centre (projected, not guessed — see `eyeAnchor`)
  * @param {number} cy texel row of the head centre
  * @param {number} spread texels between the two eyes, already foreshortened by the projection
- * @param {number} bright palette index of the core
- * @param {number} halo palette index of the surrounding bloom
+ * @param {number} bright palette index of the core; must be a `PALETTE_GLOW` colour
+ * @param {number} halo palette index of the surrounding bloom; must be a `PALETTE_GLOW` colour
  * @param {number} facing 0..1 how front-on the view is (eyes vanish as it turns away)
  * @returns {void}
  */
 export function paintEyes(buf, cx, cy, spread, bright, halo, facing) {
+  // BOTH indices have to be self-lit, and this check is here because two of the three kinds that
+  // call this got it wrong for a whole wave. `palette.js` states the promise in as many words - the
+  // eye colours exist so a creature "resolves eyes-first instead of arriving fully painted" - and a
+  // bloom painted in `fireEmber` (crawler) or `arcCyan` (wraith) is not a glow entry, so the
+  // colormap fogs it away with the body and the eye that was supposed to arrive first is one texel.
+  // Thrown, not clamped: a non-glow halo is an authoring mistake with no sensible fallback, it is
+  // caught the first time the art is painted, and painting happens once per session off the hot path.
+  if (PALETTE_GLOW[bright] !== 1 || PALETTE_GLOW[halo] !== 1) {
+    throw new Error(`paintEyes: core ${bright} and halo ${halo} must both be PALETTE_GLOW colours`);
+  }
   if (facing <= 0.08) return;
   const half = Math.max(1, Math.round(spread * 0.5));
   for (let side = -1; side <= 1; side += 2) {
@@ -369,6 +405,13 @@ export function rimLight(buf, index) {
       // Empty, or the creature's own cast shadow — a shadow does not have a lit edge, and rimming
       // it promoted shadow texels into body ones, which pushed the silhouette out to the card edge.
       if (here === 0 || here === SHADOW_INDEX) continue;
+      // A self-lit texel is not an edge that catches the light, it IS the light, and a rim painted
+      // over one is strictly worse than no rim. This cost the wraith its eyes for two waves: its
+      // cowl is painted in `SHADOW_INDEX`, which counts as not-solid below, so every eye texel with
+      // a void texel to its left or above it was promoted to `shroudPale` — the creature shipped
+      // with 2 glow texels where 10 were painted, and the one thing it is supposed to resolve by
+      // was the thing being erased. `enemies.test.mjs` gates the surviving count per kind.
+      if (PALETTE_GLOW[here] === 1) continue;
       const left = buf[i - 1];
       const up = buf[i - SIZE];
       const solid = (/** @type {number} */ v) => v !== 0 && v !== SHADOW_INDEX;

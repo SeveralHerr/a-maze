@@ -688,6 +688,80 @@ reaches `#overlay` and both pointer lock and the virtual stick die silently.
   part of `createTextures`**: it is painted lazily the first time a combat run needs it and installed
   with `raycaster.setCombatTextures(set)`, so a Classic Descent session never pays for it and the
   per-floor tileset swap is untouched. Deterministic and Node-safe, like `textures.js`.
+- `creature-kit.js` _(deep wave)_ — the shared modelling/painting primitives every creature is built
+  from, and the `CreatureDef` contract they each export. Mesh primitives: `rollMesh`, `spinMesh`,
+  `scaleMesh`, `scaleMeshXYZ`, `pitchMesh`, `liftMesh`, `limb`, `joinMesh`, `groundMesh`,
+  `centreMesh`, `keepOnCard`. Painting: `SHADOW_INDEX`, `paintEyes`, `rimLight`, `voidCowl`,
+  `tatterHem`. **`paintEyes` throws** unless BOTH the core and the bloom index are `PALETTE_GLOW`
+  colours, and **`rimLight` skips a self-lit texel** — a rim painted over a glow entry is strictly
+  worse than none, and this was erasing 8 of the wraith’s 10 eye texels.
+  ```js
+  /**
+   * @typedef {Object} CreatureDef
+   * @property {EnemyKind} kind
+   * @property {number} scale      the billboard's height in tiles (`ENEMY_ART[kind].scale`)
+   * @property {number} floorRow   texel row of the card the creature stands on
+   * @property {boolean} warm      true when it takes the sconces' amber like the cobbles do; false
+   *   for a creature that is cold by construction (the wraith)
+   * @property {ReadonlyArray<Material>} mats
+   * @property {boolean} shadows   self-shadowing (the expensive half of a frame's paint)
+   * @property {number} contact    radius, model texels, of the solid contact shadow
+   * @property {number} gaitMax    the largest mean consecutive-gait-frame silhouette IoU this kind's
+   *   walk may show, averaged over one view and taken at its WORST view. Declared per kind rather
+   *   than shared because the four do not make the same promise: the Pilferer scampers (0.801) and
+   *   the wraith deliberately drifts with no legs at all (0.930), so one number over all of them
+   *   either exempts the walkers or forbids the drifter. A kind above its own bound is SLIDING down
+   *   the corridor with its limbs moving, which is what the Gorger shipped doing at 0.949
+   * @property {number} viewMax    the largest front-vs-back silhouette IoU this kind may show. A
+   *   creature that looks the same coming and going tells the player nothing about which way it is
+   *   facing. Per kind for the same reason: a hooded column has almost no front/back asymmetry to
+   *   give (0.913) and a six-legged crawler has plenty (0.710)
+   * @property {(gait:number, action:number, fall:number) => Mesh} mesh  the posed mesh, already
+   *   scaled to fill the card; `fall` > 0 asks for the dying / dead body
+   * @property {(ramp:Uint8Array, t:number, x:number, y:number) => number} pick  ramp quantiser
+   * @property {(buf:Uint8Array, frame:CreatureFrame) => void} finish  the painted passes: eyes, hem…
+   */
+  ```
+  **Import graph, acyclic and one-way:** `creature-*.js` → `creature-kit.js`, and both layers
+  → `models.js` / `palette.js` / `textures.js` (the leaves). Never the reverse: the kit does not
+  import a creature, no creature imports another creature, and no leaf imports either. This is what
+  lets a new kind be one file plus one row in `enemies.js`, and `contract.test.mjs` gates it.
+- `creature-crawler.js` / `creature-wraith.js` / `creature-gorger.js` / `creature-thief.js`
+  _(deep wave)_ — one `CreatureDef` each (`CRAWLER`, `WRAITH`, `GORGER`, `THIEF`; the Pilferer also
+  exports `THIEF_CARRY_ROW`, the card row its stolen torch is held at). `enemies.js` owns the table
+  that maps a kind name to its def and derives `CREATURE_KINDS` and `ENEMY_ART` from it, so a new
+  creature is one file plus one table row. Each kind’s `gaitMax` / `viewMax` are gated by
+  `enemies.test.mjs` against art measured through the real painter.
+- `sword.js` — `SWORD_FRAMES` (14), `SWORD_SMEAR_FRAMES`, `paintSword(i, stipple)`,
+  `modelSwordTip(i)` and `measureSwordTip(indices)`. The first-person blade and its swing.
+  `measureSwordTip` reads the point off the PAINTED card, not off the model — CLAUDE.md: a number
+  solved from a model is not a number measured off the artefact, and the motion trail is stroked
+  along the measured tip.
+- `hand.js` — `addFist(m, matFist, matKnuckle)`, the gripping fist appended to whatever the player
+  is holding, so the sword, the pickaxe and the stolen torch are all held by the same hand.
+- `pickaxe.js` _(deep wave, §4.13)_ — `PICK_FLOOR_ROW`, `paintPickaxe(stipple, pick)`,
+  `PICK_SWING_FRAMES` (8) and `paintPickSwing(i, stipple, pick)`: the floor pickup and the dig
+  animation. Forged iron, gated against out-shining the sword (`enemies.test.mjs`).
+- `carried-flame.js` _(deep wave, §4.13)_ — `FLAME_FRAMES` (4), `FLAME_FOOT_ROW` and
+  `paintCarriedFlame(seed, frame, stipple)`: the torch a Pilferer runs off with, burning at wall-
+  sconce size in world tiles so the player can follow it down a corridor.
+- `colormap.js` — `buildColormap(out, fogIndex = C.fog, warmth = 1)` plus the addressing constants
+  `LEVELS` (64), `LEVEL_MAX`, `CM_STRIDE` (256), `WARM_STEPS` (8), `WARM_SHIFT` (14),
+  `WARM_FX_MAX`, `ILLUM_MAX`, `INV_ILLUM_MAX` and `GLOW_MIN_LIGHT`. The whole of A-MAZE’s shading
+  as one packed table, addressed `colormap[(warm << WARM_SHIFT) | (level << 8) | paletteIndex]`.
+  Split out of `raycaster.js` so a **gate can shade a colour through the real table instead of
+  through a copy of the arithmetic** (`enemies.test.mjs` shades the Gorger’s hide ramp through it:
+  the hide is authored purple and the sconce tint is what decides whether it stays purple).
+  Palette in, packed RGBA out — no frame state, no canvas, Node-safe, importable by tests.
+  **`raycaster.js` re-binds the constants as module-local `const`s** rather than using the imported
+  bindings directly: an imported binding is a live namespace slot and V8 will not fold the doubles
+  through one, which cost 21 054 B/frame in boxed heap numbers for `ILLUM_MAX` / `INV_ILLUM_MAX` on
+  the per-segment path until it was added (measured by the module’s own byte-counting allocation
+  gate). The values still have exactly one definition, here.
+- `wallfx.js` _(deep wave)_ — the damaged-wall texture derivations `cracked`, `crumbling` and
+  `spiked`, plus the fourth FLOOR variant a broken tile wears as rubble. **Specified in full in
+  §4.13**, where the seam it belongs to lives; listed here so §4.5 accounts for every file in the
+  module. One entry, one place: duplicating the spec would give it two definitions to drift apart.
 - `sprite-index.js` — `createSpriteIndex(cell = INDEX_CELL) → SpriteIndex` with
   `build(count, readX, readY, tilesW, tilesH)` and the public typed arrays `cellStart` / `entries` /
   `px` / `py` plus `cell` / `cols` / `rows` / `count`. A uniform-grid (counting-sort) bucketing of a

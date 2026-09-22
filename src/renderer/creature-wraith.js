@@ -243,6 +243,12 @@ export const WRAITH = Object.freeze({
   shadows: false,
   contact: 5.5,
   mesh: (gait, action, fall) => scaleMesh(fall > 0 ? wraithBody(fall) : wraithMesh(gait, action), WRAITH_FILL),
+  // Measured 0.930 / 0.913, and both are the loosest in the game ON PURPOSE. This creature has no
+  // legs and no front-to-back asymmetry to give: it is a hooded column that DRIFTS, its hem
+  // tatters and its hover is most of its animation. The bounds still bite - they are below 0.95,
+  // so a wraith that stopped moving entirely, or lost its hem, would fail them.
+  gaitMax: 0.95,
+  viewMax: 0.94,
   pick: wraithPick,
   finish(buf, f) {
     const k = WRAITH_FILL;
@@ -270,7 +276,11 @@ export const WRAITH = Object.freeze({
     // before the eyes go in. Without it the hood was a flat dark lump with two lights stuck on the
     // front, and the whole point of this creature is that you cannot see what is inside it.
     if (f.facing > 0.12) voidCowl(buf, ex, ey, 6.2 * k * f.facing, 4.6 * k);
-    paintEyes(buf, Math.round(ex), Math.round(ey), Math.abs(r.sx - l.sx), C.eyeCold, C.arcCyan, f.facing);
+    // Both the core and the bloom are `eyeCold`: `arcCyan` is the portal ramp's step and has no
+    // `PALETTE_GLOW` flag, so the bloom fogged out with the shroud and left a one-texel eye. Marking
+    // `arcCyan` itself would make every portal arc self-lit, which is exactly why the eye colours
+    // are their own entries (see `palette.js`).
+    paintEyes(buf, Math.round(ex), Math.round(ey), Math.abs(r.sx - l.sx), C.eyeCold, C.eyeCold, f.facing);
     // A rim light down the wraith's lit edges. It is separated from the world by colour TEMPERATURE
     // alone, which works on the warm Keep and disappears on the cold Cistern and Glacier, where the
     // dungeon is the same blue-grey it is. A bright edge is a separation that does not depend on

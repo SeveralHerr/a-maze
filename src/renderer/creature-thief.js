@@ -145,6 +145,10 @@ export const THIEF = Object.freeze({
   contact: 5,
   mesh: (gait, action, fall) => scaleMesh(fall > 0 ? thiefBody(fall) : thiefMesh(gait, action), THIEF_FILL),
   // Flat everywhere: every surface on it is a few texels across, where a dither is just noise.
+  // Measured 0.801 / 0.793 - the best gait in the game, which is what a bandy-legged scamper with
+  // its arms up buys. See `CreatureDef`.
+  gaitMax: 0.83,
+  viewMax: 0.82,
   pick: (ramp, t) => rampPickFlat(ramp, t),
   finish(buf, f) {
     if (f.fall > 0) return; // eyes out

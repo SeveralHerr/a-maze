@@ -26,7 +26,10 @@ import {
   createCombatTextures,
   enemyFrameIndex,
 } from './enemies.js';
-import { PALETTE_RGB, PALETTE_SIZE, RAMPS } from './palette.js';
+import { CREATURES } from './enemies.js';
+import { C, PALETTE_GLOW, PALETTE_RGB, PALETTE_SIZE, RAMPS } from './palette.js';
+import { paintEyes } from './creature-kit.js';
+import { CM_STRIDE, LEVELS, WARM_SHIFT, WARM_STEPS, buildColormap } from './colormap.js';
 import { modelSwordTip } from './sword.js';
 import { SIZE, createTextures } from './textures.js';
 import { FLAME_ART } from './enemies.js';
@@ -60,7 +63,14 @@ function bbox(tex, bodyOnly) {
   return n === 0 ? null : { n, x0, y0, x1, y1, w: x1 - x0 + 1, h: y1 - y0 + 1 };
 }
 
-const KINDS = /** @type {const} */ (['crawler', 'wraith']);
+/**
+ * The kinds, READ FROM THE EXPORT. This was `['crawler', 'wraith']` — a transcribed pair written
+ * when there were two — and every test below that loops over it had silently stopped covering half
+ * the game: the Gorger and the Pilferer were never checked for off-palette texels, for running off
+ * their cards, for animating, or for turning. Deriving it from `CREATURE_KINDS` put four kinds
+ * through six gates that had been testing two.
+ */
+const KINDS = CREATURE_KINDS;
 
 // ─── Frame indexing ──────────────────────────────────────────────────────────────────────────
 
@@ -178,15 +188,246 @@ test('the billboard stands ON the floor: the art’s floor row is inside its own
   }
 });
 
-test('a wraith is not taller than the corridor it walks down', () => {
-  // It was, at first: 1.16 tiles, so its hood was cut off by the top of the view at exactly the
-  // range it is fought — the one part of the creature a player needs to see.
-  const art = ENEMY_ART.wraith;
-  const box = bbox(SET.wraith[enemyFrameIndex(0, -1, 0)], true);
-  assert.ok(box !== null);
-  const tiles = (box.h / SIZE) * art.scale;
-  assert.ok(tiles < 1, `a wraith stands ${tiles.toFixed(2)} tiles tall`);
-  assert.ok(tiles > 0.6, `…and is still taller than the player's eye (${tiles.toFixed(2)})`);
+test('nothing alive is taller than the corridor it walks down', () => {
+  // The wraith was, at first: 1.16 tiles, so its hood was cut off by the top of the view at exactly
+  // the range it is fought — the one part of the creature a player needs to see. This used to test
+  // the wraith ALONE, which left the promise unguarded for the creature §4.13 built to fill the
+  // corridor; it reads the kinds from the export instead, so the next one is covered on the day it
+  // is added. The ceiling is why `GORGER.scale` cannot be raised: at the 1.35 a reviewer asked for,
+  // the Gorger stands 1.18 tiles up a 1.00-tile passage.
+  assert.ok(CREATURE_KINDS.length >= 4, `every kind was enumerated (${CREATURE_KINDS.length})`);
+  const rows = [];
+  let tallest = 0;
+  for (const kind of CREATURE_KINDS) {
+    const box = bbox(SET[kind][enemyFrameIndex(0, -1, 0)], true);
+    assert.ok(box !== null, `${kind} has a standing frame`);
+    const tiles = (box.h / SIZE) * ENEMY_ART[kind].scale;
+    rows.push(`${kind} ${tiles.toFixed(3)}`);
+    if (tiles > tallest) tallest = tiles;
+    assert.ok(tiles < 1, `a ${kind} stands ${tiles.toFixed(3)} tiles tall, and the corridor is 1 (${rows.join(' | ')})`);
+  }
+  // …and the measurement is of a creature, not of an empty card: SOMETHING down here still has to
+  // reach the ceiling, or this gate would pass on four blank sprites.
+  assert.ok(tallest > 0.9, `nothing comes near the ceiling (tallest ${tallest.toFixed(3)}) — ${rows.join(' | ')}`);
+});
+
+test('the Gorger dwarfs what it hunts: the biggest silhouette in the game', () => {
+  // §4.13 says it "very nearly fills the corridor" and hunts the others. HEIGHT cannot say that —
+  // the ceiling caps every kind at 1 tile and the wraith is already at 0.952, so the Gorger can
+  // only ever be a few per cent taller, which is the finding this replaces. AREA can: measured
+  // front-on, in world tiles squared, the Gorger covers 1.7× the wraith and 1.26× the crawler.
+  assert.ok(CREATURE_KINDS.length >= 4, `every kind was enumerated (${CREATURE_KINDS.length})`);
+  /** @param {string} kind front-on silhouette area, tiles² */
+  const area = (kind) => {
+    const tex = SET[kind][enemyFrameIndex(0, -1, 0)];
+    let n = 0;
+    for (let i = 0; i < tex.indices.length; i++) {
+      const ix = tex.indices[i];
+      if (ix !== 0 && ix !== SHADOW_INDEX) n++;
+    }
+    return (n / (SIZE * SIZE)) * ENEMY_ART[kind].scale * ENEMY_ART[kind].scale;
+  };
+  const mine = area('gorger');
+  const rows = CREATURE_KINDS.map((k) => `${k} ${area(k).toFixed(4)}`);
+  for (const kind of CREATURE_KINDS) {
+    if (kind === 'gorger') continue;
+    assert.ok(mine >= area(kind) * 1.15, `the Gorger covers ${(mine / area(kind)).toFixed(2)}× the ${kind} — it is supposed to dwarf it (${rows.join(' | ')})`);
+  }
+});
+
+/**
+ * Every palette index a kind's living frames actually paint, and how many texels each covers.
+ * The ground shadow is excluded — it is the floor, not the creature.
+ * @param {string} kind
+ * @returns {Float64Array} index → texels
+ */
+function paintedIndices(kind) {
+  const counts = new Float64Array(256);
+  for (let v = 0; v < ENEMY_VIEWS; v++) {
+    for (let g = 0; g < ENEMY_FRAMES; g++) {
+      const tex = SET[kind][enemyFrameIndex(v, -1, g)];
+      for (let i = 0; i < tex.indices.length; i++) {
+        const ix = tex.indices[i];
+        if (ix === 0 || ix === SHADOW_INDEX) continue;
+        counts[ix]++;
+      }
+    }
+  }
+  return counts;
+}
+
+/** Hue in degrees, saturation 0..1 and value 0..255 of a packed BGRA colormap word. */
+function hsv(word) {
+  const r = word & 255;
+  const g = (word >>> 8) & 255;
+  const b = (word >>> 16) & 255;
+  const mx = Math.max(r, g, b);
+  const mn = Math.min(r, g, b);
+  const d = mx - mn;
+  let h = 0;
+  if (d > 0) {
+    if (mx === r) h = 60 * (((g - b) / d) % 6);
+    else if (mx === g) h = 60 * ((b - r) / d + 2);
+    else h = 60 * ((r - g) / d + 4);
+  }
+  if (h < 0) h += 360;
+  return { h, s: mx > 0 ? d / mx : 0, v: mx };
+}
+
+test('a creature is the colour it was authored, AFTER the colormap has had it', () => {
+  // The single most player-visible defect this module has shipped: the Gorger's hide is authored
+  // purple (hues 257/284/305/325) and it reached the screen BRIGHT PINK, because `warm: true` reads
+  // the colormap's top sconce-tint step where blue is multiplied by 0.45 under a gamma of 1.45.
+  // Zero of 53 823 lit pixels in its on-screen bounding box landed in the purple band.
+  //
+  // So this gate shades the creature's OWN painted texels through the REAL `buildColormap`, at the
+  // tint step its OWN `warm` flag selects — not through a copy of the arithmetic, and not at a step
+  // it never reaches. Flip `GORGER.warm` back to true and it goes red at 0.0 %, which is how it was
+  // checked. Both promises are asserted: the Gorger reads purple, and nothing else does, because
+  // "purple-brown is the one temperature nothing else in the dungeon wears" (palette.js) is only
+  // worth anything if it identifies exactly one creature.
+  assert.ok(CREATURE_KINDS.length >= 4, `every kind was enumerated (${CREATURE_KINDS.length})`);
+  const cm = new Uint32Array(WARM_STEPS * LEVELS * CM_STRIDE);
+  buildColormap(cm);
+  const rows = [];
+  /** @type {Record<string, number>} */
+  const share = {};
+  for (const kind of CREATURE_KINDS) {
+    const counts = paintedIndices(kind);
+    const warm = ENEMY_ART[kind].warm ? WARM_STEPS - 1 : 0;
+    let lit = 0;
+    let purple = 0;
+    // Five shade levels across the range a creature is actually lit at, so the answer is not one
+    // brightness's accident: the untinted gammas rotate hue with level by as much as 60°.
+    for (const level of [28, 36, 44, 52, 60]) {
+      for (let ix = 1; ix < 256; ix++) {
+        if (counts[ix] === 0) continue;
+        const c = hsv(cm[(warm << WARM_SHIFT) | (level << 8) | ix]);
+        // Too dark or too grey to carry a hue at all: counting those would let a black creature
+        // pass or fail on rounding noise.
+        if (c.v < 55 || c.s < 0.25) continue;
+        lit += counts[ix];
+        if (c.h >= 250 && c.h <= 330) purple += counts[ix];
+      }
+    }
+    assert.ok(lit > 0, `${kind} has no lit texels to measure`);
+    share[kind] = purple / lit;
+    rows.push(`${kind} ${(share[kind] * 100).toFixed(1)}%`);
+  }
+  assert.ok(share.gorger >= 0.5, `the Gorger's hide is ${(share.gorger * 100).toFixed(1)}% purple on screen (${rows.join(' | ')})`);
+  for (const kind of CREATURE_KINDS) {
+    if (kind === 'gorger') continue;
+    assert.ok(share[kind] <= 0.2, `the ${kind} is ${(share[kind] * 100).toFixed(1)}% purple, and purple is the Gorger's (${rows.join(' | ')})`);
+  }
+});
+
+test('every creature resolves EYES-FIRST, at the distance it is seen from', () => {
+  // `palette.js` states the promise in as many words: the eye colours exist so a creature "resolves
+  // eyes-first instead of arriving fully painted". It was dead content for three of the four kinds.
+  // The crawler's bloom was `fireEmber` and the wraith's `arcCyan`, neither of which carries the
+  // `PALETTE_GLOW` flag, so the colormap fogged them away with the body; and on top of that
+  // `rimLight` was overwriting the wraith's eye texels outright. Measured before: 2 glow texels on
+  // the card for the crawler and the wraith, 6 for the Gorger, and ZERO surviving any downsample.
+  //
+  // Two assertions, because they catch different failures. The count on the card catches a bloom
+  // painted in a colour that is not self-lit (it simply is not there any more). The count after a
+  // box downsample to 30 px — about what a creature across a room occupies — catches an eye that is
+  // self-lit but too small to be sampled: a single texel is 0.22 of an output pixel at that scale,
+  // which is why six single-texel Gorger eyes came to nothing. The bound is a FLOOR of two, "both
+  // eyes still read", not an equality, and the kinds come from the export.
+  assert.ok(CREATURE_KINDS.length >= 4, `every kind was enumerated (${CREATURE_KINDS.length})`);
+  /** Output cells at least half covered by glow texels, box-filtering the card down to n×n. */
+  const surviving = (/** @type {any} */ tex, /** @type {number} */ n) => {
+    const cov = new Float64Array(n * n);
+    const k = n / SIZE;
+    for (let y = 0; y < SIZE; y++) {
+      for (let x = 0; x < SIZE; x++) {
+        if (PALETTE_GLOW[tex.indices[(y << 6) | x]] !== 1) continue;
+        const x0 = x * k;
+        const x1 = (x + 1) * k;
+        const y0 = y * k;
+        const y1 = (y + 1) * k;
+        for (let oy = Math.floor(y0); oy < Math.min(n, Math.ceil(y1)); oy++) {
+          for (let ox = Math.floor(x0); ox < Math.min(n, Math.ceil(x1)); ox++) {
+            cov[oy * n + ox] += (Math.min(x1, ox + 1) - Math.max(x0, ox)) * (Math.min(y1, oy + 1) - Math.max(y0, oy));
+          }
+        }
+      }
+    }
+    let hit = 0;
+    for (let i = 0; i < cov.length; i++) if (cov[i] >= 0.5) hit++;
+    return hit;
+  };
+  const rows = [];
+  for (const kind of CREATURE_KINDS) {
+    const tex = SET[kind][enemyFrameIndex(0, -1, 0)];
+    let onCard = 0;
+    for (let i = 0; i < tex.indices.length; i++) if (PALETTE_GLOW[tex.indices[i]] === 1) onCard++;
+    const far = surviving(tex, 30);
+    rows.push(`${kind} ${onCard}→${far}`);
+    assert.ok(onCard >= 8, `${kind} paints only ${onCard} self-lit texels (${rows.join(' | ')})`);
+    assert.ok(far >= 2, `${kind} keeps ${far} glow pixels at 30 px — both eyes have to survive (${rows.join(' | ')})`);
+  }
+});
+
+test('paintEyes refuses a bloom that is not self-lit', () => {
+  // The gate above is measured off the finished art; this is the same promise at the seam, so the
+  // NEXT creature cannot repeat the mistake quietly. Made red on purpose: reverting the wraith's
+  // halo to `arcCyan` throws here before a frame is painted.
+  // A buffer that is entirely 'creature', so the guard is the only thing that can stop a write.
+  const buf = new Uint8Array(SIZE * SIZE).fill(C.hideMid);
+  assert.throws(() => paintEyes(buf, 32, 32, 4, C.eyeEmber, C.fireEmber, 1), /PALETTE_GLOW/);
+  assert.throws(() => paintEyes(buf, 32, 32, 4, C.fireEmber, C.eyeEmber, 1), /PALETTE_GLOW/);
+  assert.doesNotThrow(() => paintEyes(buf, 32, 32, 4, C.eyeEmber, C.eyeEmber, 1));
+});
+
+test('every creature WALKS and TURNS, against the bound it declares itself', () => {
+  // Two silhouette promises, each read off the kind's own descriptor rather than off a list here:
+  // a table beside the tests is a copy that drifts, and `CreatureDef` is where the art's author is
+  // already looking. See `gaitMax` / `viewMax` there for why the bounds differ per kind.
+  //
+  // Both are red for the art this replaced: the Gorger measured 0.949 at its worst view against a
+  // declared 0.86, and 0.817 front-vs-back against a declared 0.81.
+  assert.ok(CREATURE_KINDS.length >= 4, `every kind was enumerated (${CREATURE_KINDS.length})`);
+  /** Body mask of one frame, shadow excluded. */
+  const mask = (/** @type {any} */ tex) => {
+    const m = new Uint8Array(SIZE * SIZE);
+    for (let i = 0; i < m.length; i++) {
+      const ix = tex.indices[i];
+      m[i] = ix !== 0 && ix !== SHADOW_INDEX ? 1 : 0;
+    }
+    return m;
+  };
+  const iou = (/** @type {Uint8Array} */ a, /** @type {Uint8Array} */ b) => {
+    let inter = 0;
+    let uni = 0;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] | b[i]) uni++;
+      if (a[i] & b[i]) inter++;
+    }
+    return uni === 0 ? 1 : inter / uni;
+  };
+  const rows = [];
+  for (const kind of CREATURE_KINDS) {
+    const def = CREATURES[kind];
+    // Nobody opts out by declaring 1: a bound above 0.95 is not a promise about anything.
+    assert.ok(def.gaitMax > 0 && def.gaitMax <= 0.95, `${kind} declares gaitMax ${def.gaitMax}`);
+    assert.ok(def.viewMax > 0 && def.viewMax <= 0.95, `${kind} declares viewMax ${def.viewMax}`);
+    // Averaged over EVERY view, not over the one a reviewer happened to photograph: the Gorger's
+    // front view measured 0.944 while its three-quarter views were 0.891, and a bound set on either
+    // alone is a bound on a camera angle rather than on the walk.
+    let sum = 0;
+    for (let v = 0; v < ENEMY_VIEWS; v++) {
+      for (let g = 0; g < ENEMY_FRAMES; g++) {
+        sum += iou(mask(SET[kind][enemyFrameIndex(v, -1, g)]), mask(SET[kind][enemyFrameIndex(v, -1, (g + 1) % ENEMY_FRAMES)]));
+      }
+    }
+    const walk = sum / (ENEMY_VIEWS * ENEMY_FRAMES);
+    const view = iou(mask(SET[kind][enemyFrameIndex(0, -1, 0)]), mask(SET[kind][enemyFrameIndex(ENEMY_VIEWS >> 1, -1, 0)]));
+    rows.push(`${kind} gait ${walk.toFixed(3)}/${def.gaitMax} view ${view.toFixed(3)}/${def.viewMax}`);
+    assert.ok(walk <= def.gaitMax, `${kind} slides: consecutive gait frames share ${walk.toFixed(3)} of their silhouette (${rows.join(' | ')})`);
+    assert.ok(view <= def.viewMax, `${kind} looks the same coming and going (${view.toFixed(3)}) — the player cannot tell which way it faces (${rows.join(' | ')})`);
+  }
 });
 
 // ─── The sword ───────────────────────────────────────────────────────────────────────────────
@@ -392,12 +633,20 @@ test('the crawler, the wraith and the sword are byte-identical to the art pinned
   // Pinned BEFORE `paintCreature` was refactored from `crawler ? a : b` into kind-keyed descriptor
   // tables (§4.13), so the refactor is provably a refactor. Repainting either creature on purpose
   // means re-pinning these on purpose.
-  assert.equal(frameHash(SET.crawler[enemyFrameIndex(0, -1, 0)]).toString(16), 'e22f1ca6', 'crawler, front');
-  assert.equal(frameHash(SET.crawler[enemyFrameIndex(1, -1, 2)]).toString(16), '2b731c09', 'crawler, diagonal');
-  assert.equal(frameHash(SET.wraith[enemyFrameIndex(0, -1, 0)]).toString(16), '9aa12a41', 'wraith, front');
-  assert.equal(frameHash(SET.wraith[enemyFrameIndex(1, -1, 2)]).toString(16), '751aa4b1', 'wraith, diagonal');
-  assert.equal(livingHash(SET.crawler).toString(16), '2950129c', 'crawler, every living frame');
-  assert.equal(livingHash(SET.wraith).toString(16), 'fbdb87b1', 'wraith, every living frame');
+  //
+  // RE-PINNED ONCE, for the eye fix (`paintEyes` now requires a `PALETTE_GLOW` bloom, and
+  // `rimLight` no longer paints over one). Not re-pinned on faith: the two frame sets were painted
+  // before and after the change and diffed index by index, and the whole difference is
+  //   crawler  fireEmber  -> eyeEmber  8 texels
+  //   wraith   shroudPale -> eyeCold   8 texels
+  // — four bloom texels per eye and nothing else on either creature. A hash that moved by more than
+  // its stated cause is a regression wearing a re-pin; check what moved before changing a number here.
+  assert.equal(frameHash(SET.crawler[enemyFrameIndex(0, -1, 0)]).toString(16), 'dc31244e', 'crawler, front');
+  assert.equal(frameHash(SET.crawler[enemyFrameIndex(1, -1, 2)]).toString(16), '16d3eb89', 'crawler, diagonal');
+  assert.equal(frameHash(SET.wraith[enemyFrameIndex(0, -1, 0)]).toString(16), 'd122001', 'wraith, front');
+  assert.equal(frameHash(SET.wraith[enemyFrameIndex(1, -1, 2)]).toString(16), '771db53d', 'wraith, diagonal');
+  assert.equal(livingHash(SET.crawler).toString(16), '3af5beb4', 'crawler, every living frame');
+  assert.equal(livingHash(SET.wraith).toString(16), 'eec72259', 'wraith, every living frame');
   let sw = 0x811c9dc5;
   for (const t of SET.sword) sw = Math.imul(sw ^ frameHash(t), 0x01000193) >>> 0;
   // Re-pinned in the ten-round art pass, on purpose: the cut used to be rendered with a `yaw` that

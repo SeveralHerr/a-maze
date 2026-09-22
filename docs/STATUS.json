@@ -1,6 +1,6 @@
 {
-  "updated": "2026-09-22T07:18:32.709Z",
-  "iteration": 33,
+  "updated": "2026-09-22T08:39:50.180Z",
+  "iteration": 34,
   "passThreshold": 8.5,
   "wave": "deep",
   "waves": {
@@ -817,33 +817,26 @@
       ]
     },
     "renderer": {
-      "score": 6,
+      "score": 7,
       "pass": false,
-      "lastScoredRound": 1,
       "errors": 0,
-      "note": "Deep wave art critique (light gauntlet, 1 round, no revise).",
-      "verdict": "FAIL at 6.0. The props are premium and the engineering is clean: the carried flame is the best asset in the wave (24 glow texels, 10 surviving a 40px sample - the only new art that keeps its range promise), the pickaxe reads as a tool at 24px, and deriveWallFx turns 7 tilesets into 21 on-palette, seam-clean walls with a legible cracked->crumbling escalation. Zero off-palette indices across 4x29 creature frames, zero illegal index 0 across 21 derived walls, zero seam violations, no per-frame allocation, and the billboard offsets are exact (the carried flame's foot row and the thief's carry row both land at 0.5141 tiles). The two new CREATURES are not premium: the Gorger's skull sits inside its own torso and contributes nothing to the silhouette (front/back overlap 82% vs the crawler's 71%), it is only 3% taller than the wraith it is meant to dwarf, and its authored mauve (hue 282) ships as coral (hue 355-11) because SCONCE_TINT_B 0.45 and GAMMA_FIRE_B 1.45 mean no purple survives warm:true. The Pilferer's ears and arms are the same primitive, ramp and thickness, so it reads as a four-pointed star.",
+      "lastScoredRound": 2,
+      "verdict": "FAIL at 7.0, up from 6.0. Seven of the thirteen round-1 issues are closed AND gated, which is the part that matters: every fix landed with a derived assertion that the integrator drove red on purpose before believing it. The Gorger is no longer pink (warm:false; the colour gate goes red when reverted), no longer slides (gait IoU 0.944 -> 0.830 against a declared 0.86, averaged over all six views rather than the one a reviewer photographed), and its claws are off the teeth material. paintEyes now THROWS on a non-PALETTE_GLOW core or bloom, and rimLight stops painting over self-lit texels - that single line was erasing 8 of the wraith’s 10 eye texels, so \"a creature resolves eyes-first\" was dead content for three of four kinds and is now true and gated per kind. colormap.js is a genuinely good split: a gate can shade a colour through the real table instead of a copy of the arithmetic, and the 21 054 B/frame the naive split cost was caught by the module’s own byte-counting gate and fixed with a comment explaining the V8 reason. Two review suggestions were REFUTED by measurement rather than applied - headZ 20->28->32 moves front/back IoU by 0.000 and headZ 30 pushes the skull off the card at the 60-degree view; and the \"Gorger is only 3% taller\" finding was the wrong axis, since the ceiling caps every kind near 1 tile, so the promise is now gated on AREA (1.7x the wraith, 1.26x the crawler). What holds it at 7: six issues are untouched. Four of them are wallfx.js art the pass never opened, the Pilferer still reads as a four-pointed star, and the declared gaitMax/viewMax bounds are ratchets set ~0.02-0.03 above what shipped rather than thresholds derived from what is achievable - the wraith’s gaitMax 0.95 sits exactly on the \"not a promise about anything\" ceiling the test itself names.",
+      "note": "Lite gauntlet round 2. Integrator ran npm test (57 files, 1 024 tests), npm run typecheck, npm audit --omit=dev (0 vulnerabilities, as expected for zero runtime deps) and tools/shot-deep.mjs --tag lite-renderer (16/16 shots contain their subject, 0 page errors). Integrator applied the builder’s three CONTRACT requests to ARCHITECTURE.md §4.5 - entries for creature-kit.js (CreatureDef carried VERBATIM out of the source, not paraphrased), the four creature-*.js defs, sword.js, hand.js, pickaxe.js, carried-flame.js, wallfx.js and the new colormap.js - and then added src/renderer/contract.test.mjs, the directory-derived gate the builder correctly declined to write before the contract text existed. All eleven previously undocumented renderer files now have an entry; §4.5 covers 19/19.",
       "issues": [
-        "[high] src/renderer/palette.js RAMPS.hide x creature-gorger.js GORGER.warm: authored hue 282 ships as hue 355-11 through the colormap. Either pre-boost blue in the hide ramp (hideMid 0x553452 -> ~0x3f2a6a) or set warm:false like the wraith; verify through a colormap replica, not by eye.",
-        "[high] src/renderer/creature-gorger.js gorgerMesh: the head lathe (z 20, r 7.4) is entirely inside the torso (front z ~21-23, half-width 16-20). Push headZ to >=28 and headY down to ~26; raise GORGER_MATS[3].albedo 0.80->1.00 and drop MATS[0] 0.62->0.50.",
-        "[high] src/renderer/creature-crawler.js: the death roll of 175 degrees turns the body's width into its height - 0.751 tiles fallen vs 0.581 standing (129%), and 30% taller than the dead Gorger. scaleMeshXYZ(m,1,1-fall*0.45,1) after the roll, or roll only ~120 degrees. Target <=0.35 tiles.",
-        "[high] src/renderer/creature-kit.js paintEyes: 'a creature resolves out of the dark eyes-first' is dead content for 3 of 4 kinds - the crawler's 2 glow texels survive a 40px downscale 0 times. The bloom uses fireEmber/fireMid, which are not glow colours. Use a 2x2 glow core (as the thief does) and gate it derived: every kind keeps >=4 glow texels at a 30px sample.",
-        "[medium] src/renderer/creature-thief.js thiefMesh: ears and arms share RAMPS.moss, thickness and origin - make the ears a flat membrane at +/-12 in a darker ramp.",
-        "[medium] src/renderer/creature-gorger.js: gait silhouette IoU 0.944 (thief 0.801) - it slides rather than walks. lift 3.2 -> ~9 plus a torso bob.",
-        "[medium] src/renderer/enemies.js GORGER.scale 1.12: 0.980 tiles vs the wraith's 0.952. Raise to ~1.35 and re-check ceiling clearance.",
-        "[medium] src/renderer/wallfx.js SEAM_COLS=3: a run of spiked walls shows a 6-texel bare-stone stripe at every tile join. Run the iron strap the full 0..63 (identical on both edges, so seamless by construction) and keep only the cones inside X_MIN/X_MAX.",
-        "[medium] src/renderer/wallfx.js applyDamage: the crack's lit lip barely exists (only the centre texel clears the 0.62 deep threshold). Widen the main path and lower the threshold to ~0.45.",
-        "[medium] src/renderer/wallfx.js paintCone: steel spikes do not read on the Glacier tileset at 22px (dLuma -23.5 against its own ice highlights). Widen the cast shadow to 2 columns in t.deep.",
-        "[low] GORGER_MATS[2] at albedo 1.0 serves teeth AND claws, so the claws out-shine the ember eyes.",
-        "[low] src/renderer/pickaxe.js PICK_MATS[0]: the haft is a 1px near-black line at 16px.",
-        "[low] one deriveWallFx call per tileset means all 47 spiked tiles on a floor are byte-identical."
+        "[medium] src/renderer/creature-thief.js thiefMesh: ears and arms still share RAMPS.moss, thickness and origin, so the Pilferer reads as a four-pointed star. Make the ears a flat membrane at +/-12 in a darker ramp. Untouched this round.",
+        "[medium] src/renderer/wallfx.js SEAM_COLS=3: a run of spiked walls shows a 6-texel bare-stone stripe at every tile join. Run the iron strap the full 0..63 (identical on both edges, so seamless by construction) and keep only the cones inside X_MIN/X_MAX. Untouched this round.",
+        "[medium] src/renderer/wallfx.js applyDamage: the crack’s lit lip barely exists (only the centre texel clears the 0.62 deep threshold). Widen the main path and lower the threshold to ~0.45. Untouched this round.",
+        "[medium] src/renderer/wallfx.js paintCone: steel spikes do not read on the Glacier tileset at 22px (dLuma -23.5 against its own ice highlights). Widen the cast shadow to 2 columns in t.deep. Untouched this round.",
+        "[medium] gaitMax/viewMax are ratchets, not thresholds. Measured crawler 0.851/0.710, wraith 0.930/0.915, gorger 0.830/0.789, thief 0.801/0.793 against declared 0.88/0.75, 0.95/0.94, 0.86/0.81, 0.83/0.82 - every bound is the shipped value plus ~0.02-0.03, and the wraith’s gaitMax 0.95 sits ON the ceiling the test calls \"not a promise about anything\". Re-derive from what a legged walk can achieve (CLAUDE.md: threshold-from-the-possible), or say in the JSDoc that they are regression pins and lower the opt-out ceiling below 0.95.",
+        "[low] src/renderer/pickaxe.js PICK_MATS[0]: the haft is a 1px near-black line at 16px. Untouched this round.",
+        "[low] one deriveWallFx call per tileset means all 47 spiked tiles on a floor are byte-identical. Untouched this round."
       ],
       "strengths": [
-        "carried flame",
-        "pickaxe",
-        "deriveWallFx",
-        "the CreatureDef table and derived billboard arithmetic",
-        "palette discipline"
+        "colormap.js: a gate can now shade through the real table, not a copy of the arithmetic",
+        "contract-derived gates - CREATURE_KINDS, the tsconfig file list, and now ARCHITECTURE.md §4.5 itself",
+        "two review findings refuted by measurement instead of applied",
+        "carried flame, pickaxe, deriveWallFx, palette discipline (carried over from round 1)"
       ]
     },
     "ui": {
@@ -1381,6 +1374,14 @@
       "module": "state",
       "score": 8.5,
       "note": "Lite gauntlet: state re-scored 8.5 PASS. Gates re-run on the unchanged module (56/56 test files, typecheck, npm audit --omit=dev clean, validate-mazes --quick 1,092 mazes 0 failures). Integrator found and fixed three ARCHITECTURE.md 4.13 signature drifts and added the contract-derived gate that would have caught them."
+    },
+    {
+      "iteration": 34,
+      "updated": "2026-09-22T08:39:50.180Z",
+      "wave": "lite-gauntlet",
+      "module": "renderer",
+      "score": 7,
+      "note": "Lite gauntlet: renderer 6.0 -> 7.0, still FAIL against the 8.5 threshold. Builder closed 5 high and 2 medium issues (Gorger warm:false, head on its own material, stride bob + knuckle lift, claws off the teeth, paintEyes refuses a non-glow core/bloom, rimLight no longer erases self-lit texels, colormap.js split out of raycaster.js 3699 -> 3534 lines) and declared per-kind gaitMax/viewMax bounds. Integrator ran npm test (57 files, 1 024 tests), typecheck, npm audit --omit=dev and shot-deep (16/16 subjects); drove 8 mutants red to prove the new gates actually guard what they name - and found two gates of its own wrong in the process (a whole-document search that passed vacuously, and a paraphrased CreatureDef missing two fields). Applied the builder’s 3 CONTRACT requests to ARCHITECTURE.md §4.5 (11 previously undocumented files now have entries, 19/19) and added contract.test.mjs, the directory-derived gate the builder deferred until the contract text existed. 6 issues remain, 4 of them wallfx.js art."
     }
   ],
   "openIssues": [

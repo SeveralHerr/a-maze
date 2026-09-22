@@ -1,4 +1,4 @@
-// The type-check contract for src/renderer. Every one of this module's 23 source files opens with
+// The type-check contract for src/renderer. Every one of this module's source files opens with
 // `// @ts-check`; this is what makes that marker mean something (`src/renderer/typecheck.test.mjs`
 // runs it as part of `npm test`, and `npx tsc -p src/renderer` runs it by hand).
 //
@@ -27,6 +27,7 @@
   },
   "files": [
     "palette.js",
+    "colormap.js",
     "models.js",
     "textures.js",
     "sprite-index.js",

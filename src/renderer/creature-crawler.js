@@ -227,6 +227,10 @@ export const CRAWLER = Object.freeze({
   // as a hole in it.
   contact: 7,
   mesh: (gait, action, fall) => scaleMesh(fall > 0 ? crawlerBody(fall) : crawlerMesh(gait, action), CRAWLER_FILL),
+  // Measured 0.851 / 0.710; the bounds carry ~0.03 of slack so a re-lay of the legs does not go
+  // red for nothing. See `CreatureDef` for what they mean.
+  gaitMax: 0.88,
+  viewMax: 0.75,
   pick: crawlerPick,
   finish(buf, f) {
     // A body's eyes are out: a corpse takes ordinary light and nothing on it glows. (They go out
@@ -246,7 +250,14 @@ export const CRAWLER = Object.freeze({
       Math.round((l.sy + r.sy) * 0.5),
       Math.abs(r.sx - l.sx),
       C.eyeEmber,
-      C.fireEmber,
+      // The bloom is `eyeEmber` too, not `fireEmber`. `fireEmber` is the flame ramp's second step
+      // and carries no `PALETTE_GLOW` flag, so the four bloom texels were fogged away with the rest
+      // of the carapace and the crawler arrived as a shape with two dots rather than eyes-first:
+      // measured, two surviving glow texels on the card and ZERO after a 40 px box downsample.
+      // There is no dimmer ember with the flag (the palette is at 255 of 256 and a second warm glow
+      // step is not worth the last slot), so core and bloom are the same colour and the eye is a
+      // five-texel point of ember instead of a one-texel one.
+      C.eyeEmber,
       f.facing,
     );
   },
