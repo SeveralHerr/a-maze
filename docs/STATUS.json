@@ -1,5 +1,5 @@
 {
-  "updated": "2026-09-22T01:59:09.470Z",
+  "updated": "2026-09-22T02:29:23.674Z",
   "iteration": 30,
   "passThreshold": 8.5,
   "wave": "deep",
@@ -691,8 +691,9 @@
         "validateMazes": "81,434 mazes + 750 campaign levels + 240 stamped New Descent floors, 0 failures",
         "stress": "quick: no throws, no stack overflow, 3 extreme mazes, buildLevel(128x128) 32.0 ms each, heap +0.1 MB",
         "mutants": "8 renderer mutants written, 8 killed (2 survived the first run and exposed real gaps); 1 maze mutant; 19 input mutants by its builder",
-        "shots": "tools/shot-deep.mjs — 11/11 shots assert their subject is in frame from game state before the shutter",
-        "shotUi": "tools/shot-ui.mjs gains a carried pickaxe in every combat state and a phone-play-stolen shot: 0 overlapping control pairs at 390x844, 844x390 and the chip row, with PICK and pickChip both in the audited rects"
+        "shots": "tools/shot-deep.mjs — 12/12, including gorger-staged, which photographs the level-built feeding tableau with NO staging at all and asserts the creature was still feeding at the shutter",
+        "shotUi": "tools/shot-ui.mjs gains a carried pickaxe in every combat state and a phone-play-stolen shot: 0 overlapping control pairs at 390x844, 844x390 and the chip row, with PICK and pickChip both in the audited rects",
+        "systemsCritic": "scored 5.5 pre-fix; 9 of 10 findings fixed and re-measured, 1 recorded as unresolved with its geometry"
       },
       "caught": "Three real defects found by the new gates rather than by review: (1) a feeding Gorger could never be watched, because creatures notice by line of sight alone — shot-deep could not take the shot; (2) the HUD popped the entire restored score across the screen on the first frame of a CONTINUED run (lastScore starts at 0) — found by the ui builder’s geometry audit; (3) a screenshot captioned \"pickaxe\" was of an oil flask, because the harness moved the item and the renderer’s item index is built at level install."
     }
@@ -731,12 +732,29 @@
       "verdict": "PASS at 8.7 - premium indie release quality, with a real accessibility gap and a dead contracted export holding it back from 9. Driven for real in headless Chrome across six runs: keyboard, pointer lock (engage, Escape -> paused, Enter -> re-lock), free mouse look matching MOUSE_RAD_PER_PX, a fake standard gamepad (deadzones, sticks, d-pad, RT hold, Start/A), a fake NON-standard pad with axis 2 resting at -1 (0.0000 rad of spin - the guard works), and an emulated iPhone 13 (virtual stick, drag-look exact to 4 dp, held ATTACK, zero look leakage, blur clearing the stick). Zero console/page errors in every run. Latency is one to two frames (median 11.8 ms) and the poll path is allocation-free in fact as well as comment. What keeps it off 9: the touch deck's careful ARIA is dead because index.html:51 hides #touch from the accessibility tree and the module's own test cannot see that; `wantsPointer` is contracted as the hook for a CLICK TO LOOK prompt that nothing consumes; and input.js at 1439 lines is 3x the project's length gate."
     },
     "state": {
-      "score": 8.8,
-      "pass": true,
-      "lastScoredRound": 2,
+      "score": 5.5,
+      "pass": false,
+      "lastScoredRound": 1,
       "errors": 0,
-      "note": "Gauntlet pass (round 2); no blocker/high issues.",
-      "verdict": "PASS at 8.8/10 - premium indie release quality, adversarially verified rather than taken on trust. 302,400 collision fuzz cases plus 20,000 integrated corner steps produced zero NaN, zero escapes and zero wall penetration; step cost is flat at 0.41-0.43 us from a 21x21 level with 9 items to a 257x257 level with 756 (the massive-maze invariant, measured); 100k ticks retain 0.038 B/tick and a 10-minute cap soak moves the heap -0.004 MB; determinism is bit-exact for gameplay and the attract camera; 13 hostile persist payloads and 12 malformed dispatches throw nothing; a continueRun JSON round trip restores position, fuel, explored bitmap and score identically. Pacing is answered with numbers: L1 bottoms out at 74.6% of tank, L10 at 38.0% (worst 8.4%), L12 at 27.5%, alarm firing from L9. Turn feel is Doom-class. Typecheck clean, 222/222 in-module tests, import table honoured. Held off 9.0 by two mediums - derived.lowFuel lying on the title screen after any quit, and sanitizeBest leaving best.level uncapped at MAX_SAFE_INTEGER - plus the file-length gate (sim.js at 1,070 code lines, six of eight files over 500)."
+      "note": "Deep wave systems critique (light gauntlet, 1 round). Score is PRE-FIX; nine of its ten findings have since been addressed and re-measured.",
+      "verdict": "FAIL at 5.5 as scored: 'engineered well and designed thin'. The engineering survived adversarial probing without a scratch - determinism over 40 (level, seed) pairs, Classic Descent byte-identical over 80, no allocation or complexity regression at the size cap (deep with gorgers hunting and a carrier fleeing measured FASTER than classic), the §1 placement guarantee holding over 84 floors, saves and tamper resistance clean. What failed was the DESIGN: measured against what a player meets, 168 floors produced 4 predations, 0 spike hits and a theft that was over in 1.9 s; the Gorger resolved to one input (kite = 100 hp, trade = dead from floor 4); and the pickaxe handed out twice what you can carry for a median 45% cut to the route. Every one of those was a threshold tuned against an intuition.",
+      "fixed": [
+        "PREY_TILES 6 -> 16 and no sight test at acquisition; then, when that only moved live predation 3% -> 7% of walked floors (a Gorger cannot pathfind, so it never crosses a labyrinth to its prey), stageFeeder composes the scene at level build: 96/96 floors now OPEN with a Gorger over a body, was 3/96.",
+        "BUSY_WAKE_TILES 5 -> 2.5, because the approach to a staged scene is about four tiles and at 5 the creature looked up before it could ever be seen; STAGED_FEED_SECONDS 45 so the scene survives the walk over to it.",
+        "THIEF hp 44 -> 110 and fleeSpeed 2.8 -> 3.05: the chase went from a 1.9 s median to 7.5-8.0 s.",
+        "SPIKE_DAMAGE 8 -> 20 (a flask heals 9) plus a 1 s re-tick while the body stays pressed in.",
+        "Loose pickaxes removed and LATER_PICK_CHANCE 0.35 -> 0: one per floor, only inside a chamber.",
+        "GORGER damage 30 -> 20 plus a lunge resolved across the strike window: trading now survives floor 3 at 56 hp, 16 hp by floor 8, and dies at floor 12 (it died from floor 4 before).",
+        "applyMid validated its whole breaks list before touching a tile (it used to leave holes in a floor it then refused).",
+        "breakWall refuses once state.breaks is full, so the world and the save cannot diverge.",
+        "A Gorger's prey lock now expires when it stops getting CLOSER, and it stops hunting briefly so it cannot re-lock the same unreachable creature and stay deaf for ever."
+      ],
+      "openIssue": "NOT FIXED, and honestly unresolved: a player who backs off on the telegraph still finishes every Gorger fight at 100 hp. That is geometry rather than tuning - 0.85 s of wind-up lets a 3.2 t/s player gain 2.7 tiles, which no 0.2 s lunge recovers. The Gorger’s real cost is torch time, which is this game’s currency; making it a duelist needs a charge, a ranged attack or corridor-blocking, and that is its own wave.",
+      "issues": [
+        "[medium] src/ui/hud.js ~1563: the stolen-torch pulse REPLACES the low-fuel alarm on the peripheral channel, at exactly the moment the screen is at 20% light. Measured tank floors go to 0.103 of the tank. Draw both.",
+        "[low] src/ui/hud.js ~494: LOW_FUEL_FRACTION is a hand-copied mirror of FUEL.LOW_FRACTION - derive it (contract-derived-gates).",
+        "[low] ARCHITECTURE.md §4.13 still describes castWall(state, reach, out) and spikedContact(state, blocked); the implementations take (state, reach, maxCells) and (state, blocked, sx, sy)."
+      ]
     },
     "renderer": {
       "score": 6,
@@ -1298,6 +1316,8 @@
     }
   ],
   "openIssues": [
+    "GORGER COUNTERPLAY IS STILL DEGENERATE FOR ONE POLICY: backing off on the telegraph finishes every fight at 100 hp, at every depth. Geometry, not tuning (see modules.state.openIssue). Trading is now a real curve: 56 hp at floor 3, 16 by floor 8, death at floor 12.",
+    "The stolen-torch pulse suppresses the low-fuel peripheral alarm in hud.js, at the moment the screen is darkest (modules.state.issues).",
     "RENDERER SCORED 6.0 AND DOES NOT PASS (threshold 8.5). The four high issues are in modules.renderer.issues: the Gorger ships coral because no purple survives the warm colormap; its head is inside its torso and its front and back are 82% the same silhouette; the crawler corpse is 129% of its standing height and 30% taller than the dead Gorger; and the eyes-first-out-of-the-dark promise is dead content for 3 of 4 kinds.",
     "tools/verify.mjs (the ~8 min autopilot run) has NOT been run for this wave; its autopilot does not fight, dig or find chambers, so it would only cover the Classic path in any case.",
     "The amaze-gauntlet critics have not scored this wave: no module has been re-scored since the Deep wave landed.",

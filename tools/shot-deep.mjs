@@ -228,7 +228,70 @@ try {
   });
   report.floor = floorInfo;
   console.log('[floor]', JSON.stringify(floorInfo));
-  await sleep(1500); // let the level-start banner clear
+  // Fill the tank ONCE, here, and then let the HUD's "+0:0N" pop expire before any shutter opens.
+  // `steady()` tops up per shot, and a top-up is a fuel DELTA, which the HUD pops across the middle
+  // of the world band — directly over the subject. Doing it once, early, keeps every later
+  // `steady()` under its own threshold and the pops out of the pictures.
+  await page.evaluate(() => {
+    const s = window.__game.state();
+    // Only when it would actually matter: ANY rise in fuel is a delta, and the HUD pops every delta
+    // across the middle of the world band — a needless "+0:02" sat squarely over the subject of the
+    // first shot. A descent of three floors barely drains the tank, so this almost always skips.
+    if (s.run.fuel < s.run.fuelMax * 0.5) s.run.fuel = s.run.fuelMax;
+  });
+  await sleep(5200); // the level-start banner, and any pop the line above did raise
+
+  // 1 ── FIRST, and deliberately: the tableau AS THE LEVEL BUILT IT — no summoning, no posing.
+  //      This is the shot that says the feature reaches a player, because everything in it was
+  //      placed by `spawnEnemies`. It has to run before any other shot, because the staging helper
+  //      every later shot uses (`S.clear()`) kills the floor's own creatures — the first version
+  //      of this ran third and photographed an empty corridor while its subject check passed,
+  //      because by then the only feeding Gorger left was the one the PREVIOUS shot had summoned.
+  await shot(page, 'gorger-staged', '2 carrion / 3 gorger (as built)', () => {
+    const S = window.__stage;
+    // No `steady()` here, deliberately: the floor is pristine — full tank, full health, nothing to
+    // reset — and a top-up is a fuel DELTA, which the HUD pops across the middle of the world band,
+    // directly over the subject. The one shot that needs no staging must do none.
+    const s = window.__game.state();
+    if (s.settings) s.settings.mapMode = 'off';
+    const g = s.enemies.find((e) => e.kind === 'gorger' && e.st === 8);
+    if (!g) return { ok: false, why: 'this floor did not open with a feeding gorger' };
+    const body = s.enemies.find((e) => e.st === 6 && Math.hypot(e.x - g.x, e.y - g.y) < 1.6);
+    if (!body) return { ok: false, why: 'the feeder has no body under it' };
+    // Stand back down whichever direction has the longest clear run at it, just outside the five
+    // tiles at which a busy Gorger looks up — so the scene survives being photographed.
+    const { tiles, width } = s.levelData.maze;
+    const gx = Math.floor(g.x);
+    const gy = Math.floor(g.y);
+    let best = null;
+    for (let d = 0; d < 4; d++) {
+      let n = 0;
+      while (n < 7 && tiles[(gy + S.DY[d] * (n + 1)) * width + gx + S.DX[d] * (n + 1)] === 0) n++;
+      if (best === null || n > best.n) best = { d, n };
+    }
+    if (best === null || best.n < 2) return { ok: false, why: 'no approach to the scene' };
+    // Stand clear of any pickup: parking on an oil flask meant the tank refilled the moment it had
+    // room, and the HUD popped "+0:05" over the subject every few seconds. A camera position is a
+    // place in the world, and the world does things to whoever stands there.
+    const clearOfItems = (x, y) => !s.levelData.items.some((i) => !i.taken && Math.hypot(i.x - x, i.y - y) < 1);
+    let back = Math.min(best.n, 5.4);
+    let px = 0;
+    let py = 0;
+    for (let k = 0; k < 8; k++) {
+      px = gx + 0.5 + S.DX[best.d] * back;
+      py = gy + 0.5 + S.DY[best.d] * back;
+      if (clearOfItems(px, py)) break;
+      back -= 0.35;
+      if (back < 2) break;
+    }
+    S.place(px, py, Math.atan2(-S.DY[best.d], -S.DX[best.d]));
+    return { ...S.inView(g.x, g.y, 7), staged: true, bodyDist: +Math.hypot(body.x - g.x, body.y - g.y).toFixed(2) };
+  }, 110, () => {
+    const s = window.__game.state();
+    const g = s.enemies.find((e) => e.kind === 'gorger');
+    return { ok: !!g && g.st === 8 && g.awake === false, stillFeeding: !!g && g.st === 8, dread: +s.derived.dread.toFixed(2) };
+  });
+
 
   // 1 ── Remains: two bodies down a corridor, one near and one further on.
   await shot(page, 'remains', '1 remains', () => {

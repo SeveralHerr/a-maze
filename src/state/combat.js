@@ -305,6 +305,27 @@ export function spawnEnemies(state) {
 }
 
 /**
+ * How many floor tiles run straight away from (tx, ty) in its most open direction, capped.
+ *
+ * The cap keeps this O(1): nothing cares whether an approach is nine tiles or ninety, only whether
+ * it is long enough to see down.
+ * @param {import('../core/types.js').Maze} maze
+ * @param {number} w tile columns
+ * @param {number} tx @param {number} ty
+ * @returns {number}
+ */
+function longestRun(maze, w, tx, ty) {
+  const MAX = 9;
+  let best = 0;
+  for (let d = 0; d < 4; d++) {
+    let n = 0;
+    while (n < MAX && maze.tiles[(ty + DIR_DY[d] * (n + 1)) * w + tx + DIR_DX[d] * (n + 1)] === TILE.FLOOR) n++;
+    if (n > best) best = n;
+  }
+  return best;
+}
+
+/**
  * Put one Gorger over one body, at level build, so the player can actually come across the scene.
  *
  * **Why this is staged rather than simulated.** A Gorger hunts by seeking with wall sliding — §4.11
@@ -331,11 +352,24 @@ function stageFeeder(list, maze, w) {
   let gorger = null;
   /** @type {Enemy|null} */
   let body = null;
+  // The Gorger with the longest straight approach, not simply the first. A scene composed in a
+  // four-tile pocket cannot be witnessed at all: the player has to come within four tiles to have
+  // a sight line, and a busy Gorger looks up at `BUSY_WAKE_TILES` (5) — so they only ever meet one
+  // that has already noticed them, which is the ordinary encounter and not this feature. Found by
+  // `tools/shot-deep.mjs`, whose staged-tableau shot could not be taken.
+  let bestRun = -1;
   for (let i = 0; i < list.length; i++) {
     const e = list[i];
-    if (gorger === null && e.kind === 'gorger' && e.st !== ST_DEAD) gorger = e;
-    else if (body === null && e.st === ST_DEAD && e.hp === 0) body = e;
-    if (gorger !== null && body !== null) break;
+    if (e.st === ST_DEAD && e.hp === 0) {
+      if (body === null) body = e;
+      continue;
+    }
+    if (e.kind !== 'gorger') continue;
+    const run = longestRun(maze, w, Math.floor(e.x), Math.floor(e.y));
+    if (run > bestRun) {
+      bestRun = run;
+      gorger = e;
+    }
   }
   if (gorger === null || body === null) return;
   // A floor tile beside the Gorger for the body to lie on; if it is walled in on all four sides
@@ -351,7 +385,9 @@ function stageFeeder(list, maze, w) {
     body.px = body.x;
     body.py = body.y;
     gorger.st = /** @type {EnemyState} */ (ST_FEED);
-    gorger.t = 0;
+    // A long meal, counted from a negative start so the ordinary `t >= FEED_SECONDS` test still
+    // ends it: the scene has to survive the walk over to it (see `DEEP.STAGED_FEED_SECONDS`).
+    gorger.t = DEEP.FEED_SECONDS - DEEP.STAGED_FEED_SECONDS;
     gorger.angle = Math.atan2(body.y - gorger.y, body.x - gorger.x);
     return;
   }

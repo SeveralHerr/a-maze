@@ -1793,6 +1793,16 @@ export const DEEP = Object.freeze({
   PREY_SCAN_S: 0.5,
   FEED_SECONDS: 5,
   /**
+   * How long the meal STAGED at level build lasts (`stageFeeder`), as against the five seconds a
+   * kill made in play is worth.
+   *
+   * The staged scene is the one thing guaranteeing a player ever sees this creature do what it is
+   * for, and at five seconds it evaporated while they walked toward it: the feed timer runs
+   * whenever the player is inside `ACTIVE_TILES` (24 tiles), which is far further than they can
+   * see. Forty-five seconds is long enough to cross a corridor and look.
+   */
+  STAGED_FEED_SECONDS: 45,
+  /**
    * Seconds of a hunt that is getting nowhere before the Gorger gives its prey up.
    *
    * A lock with no expiry is a lock for ever: measured, a Gorger that chose prey across a one-tile
@@ -1808,11 +1818,16 @@ export const DEEP = Object.freeze({
    *
    * Without this nobody could ever WATCH one feed: creatures notice by line of sight alone, so the
    * moment the player rounded the corner the meal was dropped and the scene was a chase. Found by
-   * `tools/shot-deep.mjs`, whose "gorger feeding" shot refused to be taken. Five tiles is inside
-   * the torch's reach, so the player sees it hunched over a body before it sees them — and gets to
-   * decide whether to back away.
+   * `tools/shot-deep.mjs`, whose "gorger feeding" shot refused to be taken.
+   *
+   * **2.5, not 5**, and measured rather than guessed: what a player can actually SEE a Gorger from
+   * is however long the corridor it stands in happens to be, and on the floor the harness shoots,
+   * the approach to the staged scene is four tiles. At 5 the creature looked up before the player
+   * could ever lay eyes on it — the shot could not be taken, and neither could the experience.
+   * At 2.5 the player gets a clear look at something enormous hunched over a body, and it notices
+   * them at about the range they would be swinging from anyway.
    */
-  BUSY_WAKE_TILES: 5,
+  BUSY_WAKE_TILES: 2.5,
 
   // ── The Pilferer ────────────────────────────────────────────────────────────────────────────
   THIEF: Object.freeze({
