@@ -532,16 +532,39 @@ function paintShaft(out, k) {
         continue;
       }
       const u = to === from ? 0 : ((x - from) / (to - from)) * 2 - 1; // −1 lit … +1 turning away
-      out[i] = steel[u < -0.3 ? 4 : u < 0.35 ? 2 : 1];
+      // Four bands, and the lit one is the ramp's PALE step rather than its hilite. At 4/2/1 the
+      // shaft averaged darker than the masonry it is driven through — 51 against 57 on `keep`, 54
+      // against 67 on `temple` — so on four of seven tilesets the trap read as a recess in the wall
+      // rather than as iron standing out of it. The one thing a spiked tile has to do at the far
+      // end of a corridor is look brighter than the wall, and steel in torchlight does.
+      out[i] = steel[u < -0.45 ? 5 : u < 0 ? 4 : u < 0.45 ? 3 : 1];
     }
   }
-  // The point: the one texel of the wall drawn at the ramp's brightest step, so the eye finds the
-  // business end first, and a texel of outline past it so it ends on something.
-  const px = Math.round(axisAt(k, k.tipY));
-  if (px >= X_MIN && px <= X_MAX) {
-    if (k.tipY >= 0 && k.tipY < S) out[(k.tipY << 6) | px] = steel[6];
-    if (k.tipY + 1 < S) out[((k.tipY + 1) << 6) | px] = outline;
+  // The point: the brightest texels on the wall, so the eye finds the business end first, and a
+  // texel of outline past it so it ends on something.
+  //
+  // A CLUSTER, not a texel. One glint per spike is fourteen on the whole tile, and a wall seen down
+  // a corridor is a dozen screen pixels across — the glint that was meant to say "sharp" was
+  // reliably the first thing the mip and the distance threw away. The three texels back up the
+  // shaft from the point read as a point at every distance the wall is seen from.
+  for (let b = 0; b <= 3; b++) {
+    const y = k.tipY - b;
+    if (y < 0 || y >= S) continue;
+    const ax = axisAt(k, y);
+    const half = halfAt(k, y);
+    const from = Math.round(ax - Math.min(half, b * 0.5));
+    const to = Math.round(ax + Math.min(half, b * 0.5));
+    for (let x = from; x <= to; x++) {
+      if (x < X_MIN || x > X_MAX) continue;
+      // The top step for the point itself and the texel behind it; the pale step for the two
+      // behind THAT. All four at the pale step was a no-op — the shaft's own lit flank is already
+      // drawn there, so the "cluster" was the same colour as the blade it sat on and a mutant that
+      // deleted it outright survived the gate that was written for it.
+      out[(y << 6) | x] = steel[b <= 1 ? 6 : 5];
+    }
   }
+  const px = Math.round(axisAt(k, k.tipY));
+  if (px >= X_MIN && px <= X_MAX && k.tipY + 1 < S) out[((k.tipY + 1) << 6) | px] = outline;
 }
 
 /**

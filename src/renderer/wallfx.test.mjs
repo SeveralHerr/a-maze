@@ -531,3 +531,65 @@ test('the spikes splay out of the wall instead of hanging parallel', () => {
     assert.ok(r >= 0.5, `${id}: a spike's lean does not follow its place on the wall (r=${r.toFixed(2)}) — the field does not splay out at the viewer`);
   }
 });
+
+/**
+ * ## Iron you can SEE
+ *
+ * A spiked wall is a telegraph: the whole reason it is a different tile is that a player coming
+ * down a corridor should read it before walking into it. What shipped read as a dark PATCH — the
+ * painted steel averaged 51 against 57 for the stone around it on `keep`, 54 against 67 on
+ * `temple`, 47 against 51 on `glacier`. Four of seven tilesets had iron dimmer than the masonry it
+ * was driven through, which is a recess, not a spike; and the whole tile carried exactly fourteen
+ * texels at the ramp's brightest step, one per point, which at the fifteen screen pixels a wall
+ * occupies down a corridor survives as nothing at all.
+ *
+ * Measured on the SHIPPED tiles, not the flat one, because this is the one spike question whose
+ * answer depends on the stone: it is a contrast, and a contrast has two sides.
+ */
+test('the spikes read as metal against their own wall, not as a dark patch in it', () => {
+  const ramp = new Set([...RAMPS.steel]);
+  const lum = (/** @type {number} */ v) => PALETTE_RGB[v * 3] * 0.3 + PALETTE_RGB[v * 3 + 1] * 0.59 + PALETTE_RGB[v * 3 + 2] * 0.11;
+  // Derived from the ramp, not transcribed: the top two steps, whatever the ramp grows to.
+  // The ramp's VERY top step, not its top two. The shaft's own lit flank is drawn one step down,
+  // so a gate that counted both was answered by the blade and said nothing about the point — a
+  // mutant that removed the tip cluster entirely survived it. Derived from the ramp, not
+  // transcribed, with a floor so an extraction that matched nothing would fail rather than pass.
+  const glint = new Set([RAMPS.steel[RAMPS.steel.length - 1]]);
+  assert.ok(RAMPS.steel.length >= 5, `the steel ramp is only ${RAMPS.steel.length} long`);
+  for (const { id, set } of SETS) {
+    const src = set.wall[0].indices;
+    const ind = deriveWallFx(set.wall[0], 0xdee9).spiked.indices;
+    let sl = 0;
+    let sn = 0;
+    let wl = 0;
+    let wn = 0;
+    let bright = 0;
+    let topSteel = 0;
+    let topStone = 0;
+    for (let i = 0; i < ind.length; i++) {
+      const x = i & 63;
+      if (x < SEAM_COLS || x >= SIZE - SEAM_COLS) continue;
+      const v = ind[i];
+      if (ramp.has(v) && v !== src[i]) {
+        sl += lum(v);
+        sn++;
+        if (glint.has(v) && !glint.has(src[i])) bright++;
+        if (lum(v) > topSteel) topSteel = lum(v);
+      } else {
+        wl += lum(v);
+        wn++;
+        if (lum(v) > topStone) topStone = lum(v);
+      }
+    }
+    const steel = sl / sn;
+    const stone = wl / wn;
+    assert.ok(steel > stone + 12, `${id}: the spikes average ${steel.toFixed(0)} against ${stone.toFixed(0)} for the wall around them — that is a recess, not iron`);
+    // …and the brightest thing on a wall set with steel is the steel. On a pale tileset the stone
+    // can be brighter on average and still lose this, which is the one that decides where the eye
+    // goes.
+    assert.ok(topSteel >= topStone, `${id}: the brightest texel on the wall is stone (${topStone.toFixed(0)}) and not steel (${topSteel.toFixed(0)})`);
+    // A glint the player can actually resolve. One texel per point is 14 on the tile, and a wall
+    // down a corridor is a dozen screen pixels wide.
+    assert.ok(bright >= 28, `${id}: only ${bright} texels of the wall are at the steel ramp's brightest step — the points do not glint`);
+  }
+});
