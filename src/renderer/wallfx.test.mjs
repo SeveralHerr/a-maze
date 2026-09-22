@@ -17,6 +17,9 @@ import { SEAM_COLS, deriveWallFx } from './wallfx.js';
 
 const KEEP = createTextures();
 const SETS = TILESETS.map((def, i) => ({ id: def.id, set: createTilesetTextures(i, undefined, KEEP) }));
+/** Rows past a spike tip its shadow may still be falling on. */
+const SHADOW_ROWS = 4;
+
 const FX_KEYS = /** @type {const} */ (['cracked', 'crumbling', 'spiked']);
 
 /**
@@ -157,21 +160,45 @@ function steelBlobs(ind, src) {
  * Each of these is a promise about the silhouette, not about a texel. They are measured over every
  * tileset, because the one nobody looked at is the one that would be wrong.
  */
-test('a spiked wall reads as a trap: no shelf, spikes that protrude, and a stain', () => {
+/**
+ * A featureless wall in ONE mid-tone colour, for every gate that measures the SHAPE the spike pass
+ * draws rather than the stone it draws on.
+ *
+ * Flat, because on a real tileset the measurement cannot tell paint from stone: `glacier`'s ice is
+ * already drawn from colours the steel ramp uses, and its own shadow tones land on iron too, so
+ * "is this texel steel" answered yes for 39 contiguous texels of untouched ice and called it a
+ * shelf — and, later, reported a splay correlation of 0.13 on a field that splays perfectly. One
+ * source colour outside the steel ramp removes the ambiguity entirely: anything steel afterwards
+ * was painted. `paintSpikes` draws the same shapes whatever wall it is handed, so measuring the
+ * shape once measures it for all seven tilesets; what varies per tileset is measured per tileset,
+ * in the gates that read the shipped tiles.
+ *
+ * MID-TONE, not merely the first non-steel index. The first is the palette's near-black, and on a
+ * near-black wall `toneTable` has nowhere darker to go, so every darken maps to itself: the flat
+ * wall these gates measured had no cast shadow on it AT ALL, and the shadow assertions were reading
+ * the seam columns and the course feather instead. A shadow gate needs a surface a shadow can land
+ * on — one with room to darken twice and still be on the palette.
+ * @returns {{flat: ReturnType<typeof finish>, ramp: Set<number>}}
+ */
+function flatWall() {
   const ramp = new Set([...RAMPS.steel]);
-  const span = 64 - 2 * SEAM_COLS;
+  const lum = (/** @type {number} */ i) => PALETTE_RGB[i * 3] * 0.3 + PALETTE_RGB[i * 3 + 1] * 0.59 + PALETTE_RGB[i * 3 + 2] * 0.11;
+  let flatIndex = -1;
+  for (let i = 1; i < PALETTE_SIZE && flatIndex < 0; i++) {
+    if (ramp.has(i) || PALETTE_GLOW[i] === 1) continue;
+    if (lum(i) > 90 && lum(i) < 150) flatIndex = i;
+  }
+  assert.ok(flatIndex > 0, 'no mid-tone non-steel palette entry to build a flat wall from');
+  assert.ok(
+    [...Array(PALETTE_SIZE).keys()].some((i) => !ramp.has(i) && PALETTE_GLOW[i] !== 1 && lum(i) < 60),
+    'the flat wall must have room below it for two darkening steps',
+  );
+  return { flat: finish(new Uint8Array(SIZE * SIZE).fill(flatIndex), null, false), ramp };
+}
 
-  // The silhouette is measured on a FLAT synthetic wall, not on a tileset's masonry. `paintSpikes`
-  // draws the same shapes whatever it is handed, and on a real tileset the measurement cannot tell
-  // paint from stone: `glacier`'s ice is already drawn from colours the steel ramp uses, and its
-  // own shadow tones land on iron too, so "is this texel steel" answered yes for 39 contiguous
-  // texels of untouched ice and called it a shelf. One flat source colour outside the steel ramp
-  // removes the ambiguity entirely — anything steel afterwards was painted.
-  const flatIndex = (() => {
-    for (let i = 1; i < PALETTE_SIZE; i++) if (!ramp.has(i) && PALETTE_GLOW[i] !== 1) return i;
-    throw new Error('no non-steel palette entry to build a flat wall from');
-  })();
-  const flat = finish(new Uint8Array(SIZE * SIZE).fill(flatIndex), null, false);
+test('a spiked wall reads as a trap: no shelf, spikes that protrude, and a stain', () => {
+  const span = 64 - 2 * SEAM_COLS;
+  const { flat, ramp } = flatWall();
   const { spiked } = deriveWallFx(flat, 0xdee9);
   const ind = spiked.indices;
   const src = flat.indices;
@@ -254,6 +281,17 @@ test('a spiked wall reads as a trap: no shelf, spikes that protrude, and a stain
     const v = ind[i];
     const x = i & 63;
     const y = i >> 6;
+    // Only the paintable span. The seam columns are untouched BY CONTRACT (asserted three tests
+    // up), so they are the source wall's colour and not the course shade — which made every one of
+    // them count as cast shadow. That is 498 texels, half this bucket, sitting dead centre and
+    // dragging the centroid to the middle of the tile; the assertion survived only while the real
+    // shadow was displaced hard enough to outvote them, and went red the moment the shadow became
+    // a short one. A gate must measure the thing it guards, and the seam is not the shadow.
+    if (x < SEAM_COLS || x >= SIZE - SEAM_COLS) continue;
+    // …and nothing the course shading left alone. The feather that softens the seam leaves every
+    // other texel of the four edge columns at the SOURCE colour, which is neither the course shade
+    // nor anything the spikes painted: 120 more texels of not-shadow, hard against the tile edges.
+    if (v === src[i]) continue;
     if (ramp.has(v)) {
       tx += x;
       ty += y;
@@ -269,6 +307,65 @@ test('a spiked wall reads as a trap: no shelf, spikes that protrude, and a stain
   assert.ok(sn > 300, `only ${sn} texels of cast shadow, against ${tn} of steel`);
   assert.ok(sx / sn > tx / tn + 0.8, `the shadow sits at x ${(sx / sn).toFixed(1)} and the steel at ${(tx / tn).toFixed(1)}: it is not thrown sideways`);
   assert.ok(sy / sn > ty / tn + 1, `the shadow sits at y ${(sy / sn).toFixed(1)} and the steel at ${(ty / tn).toFixed(1)}: it is not thrown downward`);
+
+  // …and sideways, measured PER SPIKE rather than over the tile.
+  //
+  // The whole-tile version of this could not answer the question and finally admitted it. Two marks
+  // that are not the cast shadow land in the same bucket: the socket bruise, which is centred on
+  // the spike by design and sits ABOVE it, and (until the two filters above) 618 texels of seam and
+  // feather. With the shadow shortened to a torchlit length the not-shadow outvoted it, and the
+  // assertion read "31.7 against 31.6" — a true statement about a number that was measuring the
+  // wrong thing. Each spike is now asked about its OWN shadow, in its own neighbourhood, below its
+  // own collar: is the darkness this spike casts to the RIGHT of the steel that casts it.
+  // Counted at each spike's own FLANKS, four texels out, not as a centroid over a neighbourhood.
+  // A window wide enough to hold a spike's shadow is also wide enough to hold the shadow of the
+  // spike beside it — at a pitch of ten texels it always is — and the first version of this counted
+  // the left neighbour's shadow as evidence that this spike had thrown its own to the left. Every
+  // right-hand spike came back BAD with a displacement of −2, which was a true measurement of the
+  // wrong thing again. Four texels off the flank is inside the spike's own gap.
+  const dark = (/** @type {number} */ i) => !ramp.has(ind[i]) && ind[i] !== src[i] && ind[i] !== base && warmth(ind[i]) <= warmth(base) + 0.12;
+  // Every darkened texel belongs to exactly ONE spike — the nearest — and each spike is then asked
+  // only about its own. Windows do not work here at any radius: wide enough to hold a spike's own
+  // shadow is wide enough to hold its neighbour's, at a pitch of ten texels it always is, and the
+  // first attempt duly reported every right-hand spike as throwing its shadow LEFT, which was the
+  // left neighbour's. Nearest-spike is unambiguous and needs no radius at all.
+  const mid = blobs.map((b) => ({ b, cx: (b.x0 + b.x1) / 2, cy: (b.y0 + b.y1) / 2, sx: 0, sy: 0, sn: 0, tx: 0, ty: 0, tn: 0 }));
+  for (let i = 0; i < ind.length; i++) {
+    const x = i & 63;
+    const y = i >> 6;
+    if (x < SEAM_COLS || x >= SIZE - SEAM_COLS) continue;
+    const steel = ramp.has(ind[i]) && ind[i] !== src[i];
+    if (!steel && !dark(i)) continue;
+    let own = mid[0];
+    let bestD = Infinity;
+    for (const m of mid) {
+      const d = (m.cx - x) ** 2 + (m.cy - y) ** 2;
+      if (d < bestD) {
+        bestD = d;
+        own = m;
+      }
+    }
+    if (steel) {
+      own.tx += x;
+      own.ty += y;
+      own.tn++;
+    } else {
+      own.sx += x;
+      own.sy += y;
+      own.sn++;
+    }
+  }
+  //
+  // The claim each spike has to meet on its own is the DOWNWARD one, because that is the one the
+  // splay cannot take away: a shadow thrown sideways is clear of a spike leaning away from it and
+  // buried under one leaning along it, so the sideways throw only survives as a tile average (it is
+  // 2.35 texels, asserted above). The shadow running past the POINT is what every spike gets, and
+  // it is the cue that says this iron stands off the wall rather than being painted on it.
+  const shadowed = mid.filter((m) => m.sn >= 10 && m.tn > 0 && m.sy / m.sn >= m.ty / m.tn + 1.5);
+  assert.ok(
+    shadowed.length >= blobs.length * 0.8,
+    `only ${shadowed.length} of ${blobs.length} spikes throw a shadow clear below the steel that casts it — the rest lie flat on the wall`,
+  );
 
   // 4. …and the iron RUSTS into the stone. A shadow alone is grey, and grey on grey is what let the
   //    first spiked wall read as clean display metal. Warmer than the wall it runs down — which is
@@ -310,5 +407,127 @@ test('deriveWallFx is deterministic, seed-sensitive, and total', () => {
       assert.equal(fx[key].indices.length, SIZE * SIZE);
       assert.ok(fx[key].indices.every((v) => v !== 0 && v < PALETTE_SIZE), `${key} from ${JSON.stringify(bad)}`);
     }
+  }
+});
+
+/**
+ * Luma of a palette index, for the two shape gates below.
+ * @param {number} v
+ * @returns {number}
+ */
+function luma(v) {
+  return 0.299 * PALETTE_RGB[v * 3] + 0.587 * PALETTE_RGB[v * 3 + 1] + 0.114 * PALETTE_RGB[v * 3 + 2];
+}
+
+/**
+ * The longest unbroken run, per row, of texels distinctly darker than this tile's own median texel.
+ *
+ * Self-normalising on purpose: `paintSpikes` shades the WHOLE tile a step darker, so a threshold
+ * taken from the source wall would call every texel of the painted one dark and answer nothing.
+ * Measured against each tile's own median, "dark" means the same thing before and after.
+ * @param {Uint8Array} ind
+ * @returns {number[]} one longest-run per row
+ */
+function darkRuns(ind) {
+  const sorted = [...ind].map(luma).sort((a, b) => a - b);
+  const thr = sorted[sorted.length >> 1] - 8;
+  const out = [];
+  for (let y = 0; y < SIZE; y++) {
+    let run = 0;
+    let longest = 0;
+    for (let x = SEAM_COLS; x < SIZE - SEAM_COLS; x++) {
+      run = luma(ind[(y << 6) | x]) < thr ? run + 1 : 0;
+      if (run > longest) longest = run;
+    }
+    out.push(longest);
+  }
+  return out;
+}
+
+/**
+ * ## A shelf drawn in SHADOW is still a shelf
+ *
+ * The gate above forbids a bar of *steel* across the tile, and the art passes it: the longest steel
+ * run is 8 texels of 58. It says nothing about the strongest horizontal line actually in the
+ * picture, which is drawn in shadow — the bruise each socket knocks into the stone, on one row,
+ * every 11 texels. On a flat wall those leave 3-texel gaps and the gate that measured a flat wall
+ * saw nothing. On the real masonry the gaps land on the stone's own mortar course and the rail
+ * closes: `temple` goes from a longest dark run of 0 texels at row 1 to **55 of 58**.
+ *
+ * So the gate has to read the tile it ships, not a synthetic one, and it has to ask how much
+ * darkness the PAINT added — a wall whose own masonry is banded is not the spikes' fault.
+ */
+test('a spiked wall draws no shelf in shadow either: the socket row is not a rail', () => {
+  for (const { id, set } of SETS) {
+    const src = set.wall[0].indices;
+    const { spiked } = deriveWallFx(set.wall[0], 0xdee9);
+    const before = darkRuns(src);
+    const after = darkRuns(spiked.indices);
+    const span = SIZE - 2 * SEAM_COLS;
+    for (let y = 0; y < SIZE; y++) {
+      const gain = after[y] - before[y];
+      assert.ok(
+        gain <= span * 0.25,
+        `${id}: the spikes lengthen row ${y}'s dark run from ${before[y]} to ${after[y]} of ${span} — that is a rail, and a rail is a shelf`,
+      );
+    }
+  }
+});
+
+/**
+ * ## Iron driven through stone does not come out PARALLEL
+ *
+ * Every spike on the wall leans by exactly the same 5 texels over its length, so the field is
+ * eighteen copies of one shape at one angle — which is what a rack of hung tools looks like, and
+ * the reason the wall still read as a rack after the cant fixed the bottles. Two numbers say so and
+ * neither of the shape gates above can see it: the spread of the leans is 0.0 texels, and the
+ * correlation between where a spike sits across the tile and which way it leans is 0.
+ *
+ * Both are gated, because either alone is cheap to satisfy wrongly: random leans give spread with
+ * no correlation (a scribble), and a tiny uniform gradient gives correlation with no spread. Iron
+ * pointing OUT of a wall at the viewer splays — the further from the middle of the face, the more
+ * side-on you see it — so the lean has to grow, and change sign, across the tile.
+ */
+test('the spikes splay out of the wall instead of hanging parallel', () => {
+  const { flat, ramp } = flatWall();
+  for (const seed of [0xdee9, 1, 77, 4242]) {
+    const id = 'seed ' + seed;
+    const { spiked } = deriveWallFx(flat, seed);
+    const ind = spiked.indices;
+    const src = flat.indices;
+    const blobs = steelBlobs(ind, src).filter((b) => b.n >= 20);
+    assert.ok(blobs.length >= 8, `${id}: only ${blobs.length} spike-sized steel shapes to measure`);
+    /** Mean x of the painted steel on one row of a blob, or null. */
+    const rowMid = (/** @type {{x0:number,x1:number}} */ b, /** @type {number} */ y) => {
+      let sum = 0;
+      let n = 0;
+      for (let x = b.x0; x <= b.x1; x++) {
+        const i = (y << 6) | x;
+        if (ramp.has(ind[i]) && ind[i] !== src[i]) {
+          sum += x;
+          n++;
+        }
+      }
+      return n === 0 ? null : sum / n;
+    };
+    const leans = [];
+    const at = [];
+    for (const b of blobs) {
+      const top = rowMid(b, b.y0 + 1);
+      const tip = rowMid(b, b.y1);
+      if (top === null || tip === null) continue;
+      leans.push(tip - top);
+      at.push((b.x0 + b.x1) / 2 - SIZE / 2);
+    }
+    assert.ok(leans.length >= 8, `${id}: only ${leans.length} spikes could be measured`);
+    const mean = (/** @type {number[]} */ a) => a.reduce((s, v) => s + v, 0) / a.length;
+    const ml = mean(leans);
+    const spread = Math.sqrt(mean(leans.map((v) => (v - ml) ** 2)));
+    assert.ok(spread >= 1.5, `${id}: every spike leans the same way (spread ${spread.toFixed(2)} texels) — that is a rack, not a field`);
+    const ma = mean(at);
+    const cov = mean(at.map((v, i) => (v - ma) * (leans[i] - ml)));
+    const sa = Math.sqrt(mean(at.map((v) => (v - ma) ** 2)));
+    const r = cov / (sa * spread || 1);
+    assert.ok(r >= 0.5, `${id}: a spike's lean does not follow its place on the wall (r=${r.toFixed(2)}) — the field does not splay out at the viewer`);
   }
 });

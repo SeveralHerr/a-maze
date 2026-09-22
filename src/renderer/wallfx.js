@@ -347,7 +347,7 @@ function paintPits(field, pits, seed) {
  */
 
 /** Courses of spikes up the wall, and spikes per course (the odd courses carry one less, offset). */
-const SPIKE_COURSES = 4;
+const SPIKE_COURSES = 3;
 const SPIKE_PER_COURSE = 5;
 
 /**
@@ -361,27 +361,47 @@ const SPIKE_PER_COURSE = 5;
  * the eye reaches for that reading before it reaches for "weapon". Cant the axis and the reading is
  * simply unavailable — nothing pours out of a spike leaning 20° off plumb, and iron driven through
  * stone at an angle is exactly what a spiked wall is.
+ *
+ * ## …and why the cant is not the SAME cant everywhere
+ * Canting them all by the same five texels swapped one wrong reading for another: eighteen copies
+ * of one shape at one angle is a rack of hung tools, which is what the wall still looked like after
+ * the bottles were gone. Iron pointing OUT of a wall at the viewer **splays** — the spike in the
+ * middle of the face points at your eye and projects short and steep, the ones near the edges are
+ * seen side-on and project long and thrown wide — so the lean grows with, and takes its sign from,
+ * where the spike sits across the tile. The centre never quite reaches plumb (`SPIKE_TILT_MIN`),
+ * because plumb is where the bottles live.
  */
-const SPIKE_H = 10;
 const SPIKE_HALF = 2.7;
+const SPIKE_LEN_NEAR = 8;
+const SPIKE_LEN_FAR = 13;
 const SPIKE_TILT = 5;
-
-/** How far the cast shadow is thrown, texels — right and down, away from the upper-left key light. */
-const SHADOW_DX = 4;
-const SHADOW_DY = 3;
+const SPIKE_TILT_MIN = 2.4;
 
 /**
- * One spike's geometry, drawn once into the three passes below.
- * @typedef {{cx:number, topY:number, len:number, tipY:number, rustLen:number}} Spike
+ * The cast shadow: how far down the socket's own shadow starts, and how much further from the
+ * upper-left key light the shadow's axis leans than the spike's (see `paintSpikeShadow`).
+ */
+const SHADOW_DY = 2;
+const SHADOW_DX = 3;
+/** How much longer than the spike its shadow runs, so it emerges past the point. */
+const SHADOW_LONG = 1.45;
+/** Half-width of the shadow where it leaves the socket; it tapers to a texel at its far end. */
+const SHADOW_HALF = 3.2;
+
+/**
+ * One spike's geometry, drawn once into the three passes below. `tilt` is signed: negative leans to
+ * the left of the socket, positive to the right.
+ * @typedef {{cx:number, topY:number, len:number, tilt:number, tipY:number, rustLen:number}} Spike
  */
 
 /**
- * Centre of a spike's shaft at row y: the axis leans right as it comes down out of the wall.
+ * Centre of a spike's shaft at row y: the axis leans AWAY FROM THE MIDDLE of the tile as it comes
+ * down out of the wall, by its own signed `tilt`.
  * @param {Spike} k @param {number} y
  * @returns {number}
  */
 function axisAt(k, y) {
-  return k.cx + ((y - k.topY) / k.len) * SPIKE_TILT;
+  return k.cx + ((y - k.topY) / k.len) * k.tilt;
 }
 
 /**
@@ -407,10 +427,13 @@ function paintRust(out, rust, k) {
   for (let step = 1; step <= k.rustLen; step++) {
     const y = k.topY + step;
     if (y >= S) continue;
-    // The streak leaves the socket's left shoulder and DRIFTS further left as it runs, away from a
-    // shaft that is leaning the other way. Run straight down it was simply under the metal: four of
-    // every five texels were painted over by the shaft and the stain never reached the screen.
-    const mid = k.cx - SPIKE_HALF - 0.5 - step * 0.22;
+    // The streak leaves the shoulder the shaft is leaning AWAY from, and drifts further that way as
+    // it runs. Run straight down it was simply under the metal: four of every five texels were
+    // painted over by the shaft and the stain never reached the screen. Now that the lean has a
+    // sign, so does this — a stain always thrown left sits under every left-leaning spike, which is
+    // half the wall.
+    const away = k.tilt >= 0 ? -1 : 1;
+    const mid = k.cx + away * (SPIKE_HALF + 0.5 + step * 0.22);
     // Wet at the socket, a streak further down: corrosion pools where the iron pierces the stone
     // and only runs from there. A stain of even width reads as a painted line.
     const halfW = step <= 3 ? 2 : 1;
@@ -426,31 +449,51 @@ function paintRust(out, rust, k) {
 /**
  * Pass 2 — the shadow each spike throws on the stone, and the bruise around its socket.
  *
- * Offset down and right, away from the upper-left key light every effect in this file shares. A
- * shadow tight under an object says the object is TOUCHING the surface; a displaced one says it
- * stands off it, and standing off it is the whole claim a flat texture has to make here.
+ * Down and away from the upper-left key light every effect in this file shares. A shadow tight
+ * under an object says the object is TOUCHING the surface; a displaced one says it stands off it,
+ * and standing off it is the whole claim a flat texture has to make here.
+ *
+ * ## Why it FANS from the socket instead of being the spike moved four texels right
+ * A rigid translation was right while every spike leaned the same way, and went wrong the moment
+ * they splayed: a spike leaning right lies along its own shadow, so the metal is painted straight
+ * over it and a third of the wall loses the depth cue entirely — measurably, the shadow centroid
+ * fell to the LEFT of the steel centroid (31.2 against 31.7) and the "thrown sideways" assertion
+ * that has guarded this since the first pass went red. Which is correct: a protruding spike and its
+ * shadow share a socket and diverge from it, because they are two projections of the same iron
+ * along two different directions. `SHADOW_SPREAD` is how much further from the light the shadow's
+ * axis leans than the spike's own — so every spike's shadow clears its shaft, whichever way it
+ * leans, and they all lean the same way as each other because there is one light.
  * @param {Uint8Array} out
  * @param {{dark:Uint8Array, deep:Uint8Array, shade:Uint8Array}} t
  * @param {Spike} k
  * @returns {void}
  */
 function paintSpikeShadow(out, t, k) {
-  for (let y = k.topY; y <= k.tipY; y++) {
+  const len = k.len * SHADOW_LONG;
+  for (let y = k.topY; y <= k.topY + len; y++) {
     const sy = y + SHADOW_DY;
     if (sy < 0 || sy >= S) continue;
-    const ax = axisAt(k, y);
-    const half = halfAt(k, y);
+    const f = (y - k.topY) / len;
+    const ax = k.cx + SHADOW_DX + f * k.tilt * SHADOW_LONG;
+    const half = (1 - f) * SHADOW_HALF + 1;
     for (let x = Math.round(ax - half - 1); x <= Math.round(ax + half + 1); x++) {
-      const sx = x + SHADOW_DX;
-      if (sx < X_MIN || sx > X_MAX) continue;
-      const i = (sy << 6) | sx;
+      if (x < X_MIN || x > X_MAX) continue;
+      const i = (sy << 6) | x;
       const core = x >= Math.round(ax - half) && x <= Math.round(ax + half);
       out[i] = core ? t.dark[out[i]] : t.shade[out[i]];
     }
   }
-  // The stone knocked about where the iron went through.
-  for (let x = Math.round(k.cx - SPIKE_HALF - 1); x <= Math.round(k.cx + SPIKE_HALF + 1); x++) {
+  // The stone knocked about where the iron went through — a BRUISE, not a lintel.
+  //
+  // This was nine texels of the darkest tone on one shared row, once every eleven texels, on every
+  // course. On a flat test wall those leave three-texel gaps and the shape gate (which measures a
+  // flat wall, and only measures STEEL) saw nothing wrong. On the masonry the tile actually ships,
+  // the gaps land on the stone's own mortar course and the rail closes: `temple` went from a
+  // longest dark run of 0 texels at that row to 55 of 58. A shelf drawn in shadow is still a shelf.
+  // Narrower, and the shoulders dithered, so a bruise cannot join the one next to it.
+  for (let x = Math.round(k.cx - SPIKE_HALF); x <= Math.round(k.cx + SPIKE_HALF); x++) {
     if (x < X_MIN || x > X_MAX || k.topY - 1 < 0) continue;
+    if (Math.abs(x - k.cx) > SPIKE_HALF - 1 && ((x + k.topY) & 1) === 0) continue;
     const i = ((k.topY - 1) << 6) | x;
     out[i] = t.deep[out[i]];
   }
@@ -529,28 +572,56 @@ function paintSpikes(src, out, seed) {
 
   /** @type {Spike[]} */
   const field = [];
-  const pitchY = (S - SPIKE_H - 6) / (SPIKE_COURSES - 1);
-  const pitchX = (X_MAX - X_MIN - 2 * SPIKE_HALF - SPIKE_TILT - 2) / (SPIKE_PER_COURSE - 1);
+  // Twenty-one rows a course. A spike is at most `SPIKE_LEN_FAR + 1` long, plus its outline row and
+  // a texel of stagger, so its point stops four rows clear of the collar below it. Four courses did
+  // not leave that room: at 15.6 rows the longest spike's outline row landed directly on the next
+  // course's collar and the two merged into one 16x26 steel shape, which is a bar — and the aspect
+  // gate duly reported one spike far too tall to be pointing at anybody. Three courses of longer,
+  // nastier iron is also simply the better wall.
+  const pitchY = 21;
+  // Room on BOTH sides now, because the lean has a sign: the leftmost spike throws its point left.
+  const margin = SPIKE_HALF + SPIKE_TILT + 1;
+  const pitchX = (X_MAX - X_MIN - 2 * margin) / (SPIKE_PER_COURSE - 1);
+  const halfSpan = (X_MAX - X_MIN) / 2;
+  const centreX = X_MIN + halfSpan;
+  // The widest a spike's own centre gets from the middle of the face — the denominator that turns a
+  // position into "how side-on is this one", so the outermost spike is a full 1 and not 0.73.
+  const reach = halfSpan - margin;
   for (let r = 0; r < SPIKE_COURSES; r++) {
     // Alternate courses are offset half a pitch and carry one spike fewer, so the wall reads as a
     // FIELD of spikes rather than as a grid — a grid is a fence, and a fence is something you
     // stand behind.
     const odd = (r & 1) === 1;
     const count = odd ? SPIKE_PER_COURSE - 1 : SPIKE_PER_COURSE;
-    const first = X_MIN + SPIKE_HALF + 2 + (odd ? pitchX * 0.5 : 0);
-    const topY = Math.round(2 + r * pitchY);
+    const first = X_MIN + margin + (odd ? pitchX * 0.5 : 0);
+    const courseY = Math.round(2 + r * pitchY);
     for (let i = 0; i < count; i++) {
-      // A course of identical spikes is wallpaper. Lengths vary by a third, so some are stubs and
-      // some are the ones that reach you.
-      // …but never long enough to reach the course below: two courses that touch merge into one
-      // 15x30 steel shape, which is a bar, not a spike (the test says so in those words).
-      const len = SPIKE_H - 2 + rng.int(5);
+      const cx = first + i * pitchX + rng.range(-0.4, 0.4);
+      // −1 at the left edge of the field, 0 dead centre, +1 at the right: how far off the middle of
+      // the wall this spike is, which is the only thing that decides how it projects.
+      const u = Math.max(-1, Math.min(1, (cx - centreX) / reach));
+      const side = u < 0 ? -1 : 1;
+      // Splayed: the lean grows with |u| and takes its sign, so the field opens outward at the
+      // viewer instead of eighteen tools hanging off one rail. Never plumb, even dead centre — the
+      // minimum is what keeps the middle of the wall from growing bottles again.
+      const tilt = side * (SPIKE_TILT_MIN + (SPIKE_TILT - SPIKE_TILT_MIN) * Math.abs(u));
+      // Foreshortened, by the SAME number: a spike in the middle of the face points at your eye and
+      // projects short, one near the edge is seen side-on and projects its whole length. Length and
+      // lean have to grow together, or the aspect gate catches a long spike that never leaned.
+      // A course of identical spikes is wallpaper, so a texel of variation on top.
+      const len = Math.round(SPIKE_LEN_NEAR + (SPIKE_LEN_FAR - SPIKE_LEN_NEAR) * Math.abs(u)) + rng.int(2);
+      // …and no two sockets next to each other sit on the same row. Four shared rows of bruise is
+      // how the rail got drawn in the first place, and alternating the stagger GUARANTEES the
+      // neighbours differ where a random jitter only makes it likely — which is the difference
+      // between a gate that holds and a gate that usually holds.
+      const topY = courseY + ((i & 1) === 0 ? -1 : 1);
       field.push({
-        cx: first + i * pitchX + rng.range(-0.4, 0.4),
+        cx,
         topY,
         len,
+        tilt,
         tipY: topY + len,
-        rustLen: 7 + rng.int(5),
+        rustLen: 5 + rng.int(4),
       });
     }
   }
