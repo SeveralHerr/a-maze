@@ -1,8 +1,8 @@
 {
-  "updated": "2026-09-21T20:38:50.063Z",
-  "iteration": 29,
+  "updated": "2026-09-22T01:34:37.190Z",
+  "iteration": 30,
   "passThreshold": 8.5,
-  "wave": "gauntlet",
+  "wave": "deep",
   "waves": {
     "0-scaffold": {
       "status": "done",
@@ -677,6 +677,23 @@
         "styles.css",
         "tools/shot-ui.mjs"
       ]
+    },
+    "deep": {
+      "status": "delivered (renderer art polish outstanding)",
+      "notes": "ARCHITECTURE.md §4.13. Seven New Descent additions: remains persist for the floor; carrion from L3; the Gorger (hunts other creatures, derived.dread, BUSY_WAKE_TILES so a feeding one can be watched); the Pilferer (steals the torch, corridor-runner flight, light falls to 20%); the pickaxe (dig action, R / LT / PICK); spiked walls (speed-gated damage through the shared hurtPlayer); secret chambers (cracked seals over dead-end branches, two sword blows, loot inside). Classic Descent byte-identical: main.js adds params.deep only in combat, and the sim gates every new call on the mode. New files: src/maze/deep.js, src/state/deep.js, src/state/foes.js, src/state/combat-prims.js, src/deep-fx.js, src/renderer/wallfx.js + creature-*.js + carried-flame.js + pickaxe.js + sword.js, src/ui/audio/dread.js + cues-deep.js, tools/shot-deep.mjs.",
+      "builders": "input, renderer and ui+audio built in isolated worktrees (gauntlet-style); renderer and ui+audio were cut off mid-run by the session rate limit and were finished and merged by the integrator.",
+      "tests": {
+        "files": 55,
+        "passed": 987,
+        "failed": 0
+      },
+      "gates": {
+        "validateMazes": "81,434 mazes + 750 campaign levels + 240 stamped New Descent floors, 0 failures",
+        "stress": "quick: no throws, no stack overflow, 3 extreme mazes, buildLevel(128x128) 32.0 ms each, heap +0.1 MB",
+        "mutants": "8 renderer mutants written, 8 killed (2 survived the first run and exposed real gaps); 1 maze mutant; 19 input mutants by its builder",
+        "shots": "tools/shot-deep.mjs — 11/11 shots assert their subject is in frame from game state before the shutter"
+      },
+      "caught": "Three real defects found by the new gates rather than by review: (1) a feeding Gorger could never be watched, because creatures notice by line of sight alone — shot-deep could not take the shot; (2) the HUD popped the entire restored score across the screen on the first frame of a CONTINUED run (lastScore starts at 0) — found by the ui builder’s geometry audit; (3) a screenshot captioned \"pickaxe\" was of an oil flask, because the harness moved the item and the renderer’s item index is built at level install."
     }
   },
   "modules": {
@@ -925,50 +942,7 @@
       "heapGrowthMB": 0.32
     }
   },
-  "blocking": [
-    {
-      "area": "gauntlet",
-      "module": "renderer",
-      "severity": "high",
-      "issue": "[high] src/renderer/raycaster.js: Point-blank walls still read as flat poster-paint rectangles, and the fix that was supposed to close it is under-powered by roughly an order of magnitude. At PLAYER.RADIUS 0.22 the frame shows 14 of the texture's 64 texels, so every block, joint and bevel is off screen; the close-range pass (GRAIN_STEP_TEX line 277, GRAIN_FX line 292, applied line 2183) adds only -1/0/+1 colormap levels out of 64, below the 4x4 Bayer dither it rides on. Measured: local 1px-lag RMS contrast 7.81 at 0.22 tiles against 12.34 at 1.0 tiles, stone reads warm-neutral (r-b +7) rather than blue-grey (-26). -> Express the grain in ramp steps, not colormap levels: paint a tiling detail index buffer in textures.js carrying +/-2..3 steps of RAMPS.stone and substitute that index for the wall texel at raycaster.js:2166, ramped by (GRAIN_STEP_TEX / stepTex) clamped to 1. Require the 0.22 local-RMS figure within 20% of the 1.0 figure."
-    },
-    {
-      "area": "gauntlet",
-      "module": "renderer",
-      "severity": "high",
-      "issue": "[high] src/renderer/raycaster.test.mjs: The entire close-range grain pass - the fix for the previous round's scored blocker - has no test whatsoever. Deleting the `else if (stepTex < GRAIN_STEP_TEX)` branch at raycaster.js:2166-2190, or zeroing GRAIN_STEP_TEX, leaves all 43 raycaster tests and all 904 project tests green. By this project's own doctrine the blocker is unobserved, not closed. -> Add a test that renders the same wall face at perpDist 0.22 and 1.0 with a fixed seed, compares mean |dLum| between horizontally adjacent pixels over the centre band, and asserts a measured floor - then prove it red by stubbing the branch out."
-    },
-    {
-      "area": "gauntlet",
-      "module": "ui",
-      "severity": "high",
-      "issue": "[high] src/ui/hud.js: `reset()` (line 956) zeroes the pop baselines (lastScore/lastFuel/lastGems, scoreCounter.snap(0)) but main.js:900 calls it on EVERY loading->playing transition, so the next frame fires a pop for the whole carried-over score and the plaque rolls up from 0. Proven in Node (pop \"+193,740\" on frame 1) and in the browser via window.__ui. -> Add a `popsPrimed` flag: reset() clears it instead of zeroing the baselines, and the playing block primes last*/scoreCounter from the live run before computing `gained`. Test: reset() then one render at score 89090 must emit zero pops."
-    },
-    {
-      "area": "gauntlet",
-      "module": "ui",
-      "severity": "high",
-      "issue": "[high] src/ui/hud.js: `pop()` (lines 924-951) gives every pop the identical origin and spreads them only horizontally, so concurrent pops overprint - auditLayout reports \"+193,740\" overprints \"+700\" overprints \"+1:30\", all sharing y, at all five VIEWPORTS. The comment at hud.js:935-937 claims the opposite. A gem and a flask inside the 0.75-tile pickup radius is routine. -> Stagger the lane as well as the drift (p.y offset by (popCursor % 3) - 1 rows) and add a geometry test that raises two pops in one frame and asserts auditLayout returns [], proven red first."
-    },
-    {
-      "area": "gauntlet",
-      "module": "ui",
-      "severity": "high",
-      "issue": "[high] src/ui/menus.js: The level-complete panel overflows the bottom of the surface when a boon is on offer: measured 154,23 653x524 at 960x540, bottom edge y=547 on a 540-high surface (+7 px), and +2 px at 1366x768. Screenshot confirms no bottom frame or corner marks. -> Clamp the panel to Math.min(wanted, m.h - 2 * MARGIN) in drawComplete and let the row pitch absorb it, computing the height with the boon row included rather than adding it after the clamp."
-    },
-    {
-      "area": "gauntlet",
-      "module": "ui",
-      "severity": "high",
-      "issue": "[high] src/ui/layout-audit.test-util.mjs: `auditLayout`'s gutter / on-surface rule (lines 140-150) iterates `texts` only; panels are used solely as containment targets and are never checked against the surface. That is why the 960x540 overflow is reported CLEAN by all 19 geometry tests. A gate branch that has never gone red because it cannot. -> Extend the bounds loop over all boxes (or a second loop over panels) with a panel gutter of 1 * u, and run it unchanged against commit edd3fae to confirm it reports the overflow before fixing the panel."
-    },
-    {
-      "area": "gauntlet",
-      "module": "audio",
-      "severity": "high",
-      "issue": "[high] src/ui/audio/events.js: Line 153-156, case 'gameOver': the event's `cause` field ('torch' | 'slain', src/core/types.js:167/313) is DISCARDED - only `newBest` is passed on, so in New Descent a player killed by a crawler or wraith hears cues.playGameOver's torch-snuff even though their torch never went out. src/state/sim.js:1237 states in its own comment that `cause` is the one thing that must differ; menus.js:4119 already reads run.endCause and audio was left unfixed. The contract-derived gate at audio.test.mjs:1356 enumerates event TYPES and never payload fields, so the discriminator can be dropped with every test green. -> Pass it through (`cues.playGameOver(e.newBest === true, e.cause === 'slain' ? 'slain' : 'torch')`), branch playGameOver on it with a body-fall for 'slain', and widen the gate to a payload gate over every union-typed discriminator (gameOver.cause, enemyHit.kind, pickup.kind, chalk.ok, swing.hit, unlock.boon)."
-    }
-  ],
+  "blocking": [],
   "history": [
     {
       "iteration": 1,
@@ -1292,15 +1266,24 @@
         "core": 8.5
       },
       "stressPass": true
+    },
+    {
+      "iteration": 30,
+      "wave": "deep",
+      "updated": "2026-09-22T01:34:37.190Z",
+      "summary": "Deep wave delivered: seven New Descent features (§4.13) across maze, state, renderer, ui, audio, input and tools. 987 tests in 55 files, 81,434 mazes validated with the new stamped-floor sweep, stress clean, 11/11 subject-verified screenshots. Three renderer art defects remain open, each measured. Classic Descent is byte-identical by construction."
     }
   ],
   "openIssues": [
+    "Renderer art polish, all three measured and screenshotted (logs/deep-deep/): (1) the crawler’s DIE_B body is 0.90 tiles tall against 0.65 standing — 137%, where every other kind falls to 42-69% — so a dead crawler reads as a slab of meat, and remains are now permanent; (2) the Gorger is salmon-pink with no limbs, and it is the one creature whose job is dread; (3) the Pilferer holds a T-pose on its walking frames.",
+    "tools/verify.mjs (the ~8 min autopilot run) has NOT been run for this wave; its autopilot does not fight, dig or find chambers, so it would only cover the Classic path in any case.",
+    "tools/shot-ui.mjs has no combat state with run.picks > 0, so the PICK touch button’s layout is proven by arithmetic (touch-overlay.test.mjs, 320-736 px) and never looked at on a real screen.",
+    "The amaze-gauntlet critics have not scored this wave: no module has been re-scored since the Deep wave landed.",
     "populate.js and feasibility.test.mjs measure the oil gap with slightly different reachability definitions, so they report numbers a few tiles apart. Both pass their own (stricter) bound and the campaign has a 70% torch reserve at its worst point, but the two should be reconciled so validate-mazes and feasibility.test.mjs report the same figure.",
     "LEVEL.PATH_TILES_PER_SIDE = 13 overestimates the shipped route at the deepest braid (~7.1 measured). It feeds only the par FLOOR, which populate.js overrides with the real path, so nothing is wrong today - but the constant reads stale.",
     "gatherLights still picks the nearest 8 torches. At the new density (~1300 on level 15) more than 8 sconces can be within lighting range in a braided junction. MAX_LIGHTS is the knob and the ring search makes 12 or 16 nearly free.",
     "No typecheck runs anywhere in the repo (no tsconfig, no tsc dependency), so // @ts-check is enforced only by an editor.",
     "The phone depth panel is four rows tall and its lower edge sits close to the top of the 3-D band in portrait. Cosmetic, within tolerance, but it is the tightest spot in the mobile layout.",
-    "verify.mjs (full ~8 min autopilot run) was not re-run after the map-scroll wave; only a targeted headless smoke check was. Its autopilot ignores the scroll, so the map stays locked in its screenshots.",
     "Auto-fullscreen not yet checked on the real itch.io page, in Safari/iOS (iPhone has no element fullscreen) or Firefox; keyboard-started runs rely on transient activation surviving to the next sim step, and fullscreen + pointer lock from one gesture is only smoke-tested in headless Chrome.",
     "Pointer lock on a real click (and inside the itch.io iframe) after the input.js modality fix is not yet hand-verified; only unlocked mouse look was confirmed in the user's Chrome (touchscreen laptop, pointer: coarse).",
     "Warm player torch overrides the earlier art decision that the in-hand light stays blue-grey; renderer not re-scored by the art critic. Tune PLAYER_WARM if it reads too orange.",

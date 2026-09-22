@@ -179,6 +179,40 @@ and that `docs/STATUS.json` knows nothing about. Two rules follow:
 Corollary for reporting: when a run is cut short, say which gates *did not run*. "Tests are
 green" is true and misleading if `verify.mjs`, the stress gate and the re-score never happened.
 
+## A staged screenshot must assert its own subject
+"Take a screenshot of each feature" is a gate, and it fails the same silent way every other gate
+does. `tools/shot-deep.mjs` is the pattern: stage **every** precondition the feature sits behind
+(mode, depth, population, a camera with a sight line, everything else parked), then ask the GAME —
+not the pixels — whether the subject is in frame (distance, bearing inside the view cone, an
+unobstructed line for a creature; the tile value under the view ray for a wall), and only then open
+the shutter. A shot whose check fails is reported FAILED and fails the run.
+- **Assert the thing was DRAWN, not where it was.** The "pickaxe" shot was a photograph of an oil
+  flask: the harness moved the item in front of the camera, and the renderer's item spatial index is
+  built when the level is installed and never rebuilt for a coordinate change, so the pickaxe was
+  queried at the bucket it used to be in. The subject check passed because it only asked where the
+  item *was*. Move the CAMERA to the subject, not the subject to the camera — and where a shot
+  really must mutate the world, assert something only a drawn subject could produce.
+- **Then measure what looks wrong.** Two of this wave's three art findings were impressions until
+  they were numbers ("a dead crawler is 137% of its standing height, where every other kind falls to
+  42–69%"), and the third impression — "the pickaxe looks like a flask" — was simply **false**, as a
+  palette-and-silhouette comparison showed in one command. Measure before reporting; it is cheaper
+  than a wrong fix. Skill: `staged-subject-shots`.
+
+## A fan-out can be interrupted; leave it recoverable
+Two of this wave's three builders were killed mid-run by the session rate limit. It cost almost
+nothing, because they were on `isolation: "worktree"` branches: their work sat intact in
+`.claude/worktrees/agent-*`, and recovery was `git commit` in the worktree, `git checkout <branch> --
+src/<their folder>` into the trunk, then finishing their last mile as the integrator. Do this for
+every parallel builder, and when one dies, **read what it left before deciding to redo it** — both
+of these were 90% finished and the remaining work was wiring, not art.
+- **The integrator finishes, and says so.** Both merge commits name what the builder did, what the
+  integrator finished, and why — a reader six months out should not have to guess which half of a
+  commit was reviewed by whom.
+- **Beware `git add` with a path that does not exist**: `git add -A src/renderer logs/deep-art`
+  aborts on the missing pathspec and stages *nothing*, and the commit then quietly captures only
+  what was already staged. The tell is a commit whose diffstat is smaller than the work. Check
+  `git show --stat` after any commit whose `add` listed more than one path.
+
 ## Single Loop Learning
 Learn from the tasks you complete:
 Always end all of our chats with a list of skills that you used.
