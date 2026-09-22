@@ -22,13 +22,16 @@ export const NOTICE_DIG_EDGE = 'The Outer Wall Holds';
 export const NOTICE_SECRET = 'A Hidden Chamber';
 export const NOTICE_FULL_PICKS = 'You Can Carry No More';
 
+/** Drops of blood a spiked wall throws back off itself when it bites. */
+const SPIKE_BLOOD_DROPS = 22;
+
 /** Seconds for the light to fall when the torch is taken, and to return when it comes back. */
 const DARK_FALL_S = 0.35;
 const DARK_RISE_S = 0.9;
 
 /**
  * @typedef {Object} DeepFxDeps
- * @property {{burst:Function}} particles  the raycaster's particle system
+ * @property {{burst:Function, spawn:Function}} particles  the raycaster's particle system
  * @property {{notice:(text:string)=>void}} hud
  * @property {() => number} rand          0..1, the effects RNG
  * @property {{r:number, g:number, b:number, a:number}} worldFlash  the in-world tint (pickups)
@@ -80,6 +83,67 @@ export function createDeepFx(deps) {
         // Seen only if the player happens to be looking: a dark spatter where something died.
         particles.burst(PARTICLE.SPARK, ev.x, ev.y, 0.4, 22, 2.4, 0.7, PARTICLE_COLORS.ember, rand);
         return true;
+      case 'playerHit':
+        // A spiked wall is the one thing in the wave whose whole point is something that HAPPENS,
+        // and every mark it left was at the EDGE of the screen: a full-frame flash, a wound
+        // vignette, a direction wedge in the HUD. At the contact point — the middle of the frame,
+        // on the thing that did it — nothing changed, so a player who stepped back off the spikes
+        // saw the same clean iron as before. Blood off the wall and a spark off the steel, at the
+        // point the event already carries.
+        //
+        // Returns FALSE: the flash, the vignette and the wedge are the composition root's and are
+        // not being taken away. A creature's blow is left alone — it has its own art and its own
+        // reaction, and spattering the corridor on every crawler swipe would make the screen soup.
+        if (ev.kind !== 'spikes') return false;
+        {
+          // At the wall FACE, not at the event. `sim.js` reports the contact half a tile along the
+          // direction of travel, which with the body already against the stone is half a tile
+          // INSIDE it — and a particle inside a wall is depth-tested away, so the first version of
+          // this threw thirty-six particles and seven of them reached a frame. Pulled back to a
+          // touch over a quarter of a tile from the player, which is the face they are pressed
+          // against.
+          const px = state.player.x;
+          const py = state.player.y;
+          const nx = ev.x - px;
+          const ny = ev.y - py;
+          const nl = Math.hypot(nx, ny) || 1;
+          // 0.42, not 0.55. The body's collision radius holds it about a quarter of a tile off the
+          // stone, so 0.55 of the half-tile the event reports lands a hair INSIDE the face — close
+          // enough that whether a drop was drawn came down to rounding, which is why the shot's own
+          // particle count read 7 one run and 0 the next. The staged shot now asserts that count,
+          // so a mark nobody can see fails the run instead of shipping.
+          const bx = px + nx * 0.42;
+          const by = py + ny * 0.42;
+          // …and thrown BACK off it, in a cone about the contact normal, rather than in a sphere.
+          // A sphere puts half of everything into the stone on the first frame, which is the other
+          // half of why so little of it was ever seen. `spawn` rather than `burst` because `burst`
+          // has no direction — the only thing this effect needed it to have.
+          for (let i = 0; i < SPIKE_BLOOD_DROPS; i++) {
+            const a = (rand() - 0.5) * 1.7;
+            const sp = 1.1 + rand() * 2.1;
+            const ca = Math.cos(a);
+            const sa = Math.sin(a);
+            // −n, rotated by `a`: out of the wall, fanned.
+            const dx = (-nx * ca - -ny * sa) / nl;
+            const dy = (-nx * sa + -ny * ca) / nl;
+            const pale = i % 5 === 0;
+            particles.spawn(
+              PARTICLE.SPARK,
+              bx,
+              by,
+              0.34 + rand() * 0.5,
+              dx * sp,
+              dy * sp,
+              0.5 + rand() * 1.5,
+              0.7 + rand() * 0.8,
+              pale ? PARTICLE_COLORS.sparkPale : PARTICLE_COLORS.blood,
+              1,
+            );
+          }
+          // A slow smear hanging at the face, so the mark outlasts the drops.
+          particles.burst(PARTICLE.DUST, bx, by, 0.42, 16, 0.5, 1.8, PARTICLE_COLORS.blood, rand);
+        }
+        return false;
       case 'pickup':
         if (ev.kind !== 'pick') return false;
         hud.notice(state.run.picks >= DEEP.MAX_PICKS ? NOTICE_FULL_PICKS : isTouch() ? NOTICE_PICK_TOUCH : NOTICE_PICK_KEY);

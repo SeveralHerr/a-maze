@@ -1,4 +1,5 @@
-// Runs every module test file (src/*/*.test.mjs) plus tools/__none__.mjs, each in its own
+// Runs every test file under src/ — the modules' (src/<module>/*.test.mjs) AND the integrator's
+// (src/*.test.mjs) — plus tools/__none__.mjs, each in its own
 // Node process so a module's registry/state singletons never leak into the next file.
 // `npm test` — exit code is non-zero when any file fails. `node tools/test.mjs --quiet` prints
 // only the summary lines.
@@ -10,11 +11,19 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const QUIET = process.argv.includes('--quiet');
 
+// Both levels, because the glob decides what "npm test" means. It used to descend exactly one
+// directory, so a test written beside `src/deep-fx.js` — integrator code, which lives at the root
+// of `src/` — was invisible to the runner and to CI: the file was there, it passed when run by
+// hand, and the summary line still said 55 of 55. A runner that cannot see a test is a gate that
+// does not read the thing it guards.
 const files = [];
-for (const dir of fs.readdirSync(path.join(ROOT, 'src'), { withFileTypes: true })) {
-  if (!dir.isDirectory()) continue;
-  for (const f of fs.readdirSync(path.join(ROOT, 'src', dir.name))) {
-    if (f.endsWith('.test.mjs')) files.push(path.join('src', dir.name, f));
+for (const entry of fs.readdirSync(path.join(ROOT, 'src'), { withFileTypes: true })) {
+  if (entry.isDirectory()) {
+    for (const f of fs.readdirSync(path.join(ROOT, 'src', entry.name))) {
+      if (f.endsWith('.test.mjs')) files.push(path.join('src', entry.name, f));
+    }
+  } else if (entry.name.endsWith('.test.mjs')) {
+    files.push(path.join('src', entry.name));
   }
 }
 files.sort();

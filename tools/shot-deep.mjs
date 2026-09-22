@@ -739,13 +739,19 @@ try {
     await shot(page, 'spikes-hit', '6 spiked walls', () => {
       const s = window.__game.state();
       const look = window.__stage.lookingAt(2);
+      // The wound, the wall that made it, AND the blood it drew, all in the frame that was shot.
+      // The third was added after the effect had been written, shipped and photographed without
+      // ever reaching a frame: `sim.js` reports the contact half a tile along the direction of
+      // travel, which with the body against the stone is half a tile INSIDE it, and a particle
+      // inside a wall is depth-tested away. The picture looked exactly like the picture before it.
+      const drawn = window.__game.renderStats().particles;
       return {
-        // The wound AND the wall that made it, both in the frame that was shot.
-        ok: s.run.hp < s.run.hpMax && look.tile === 3 && look.d > 1,
+        ok: s.run.hp < s.run.hpMax && look.tile === 3 && look.d > 1 && drawn > 0,
         hp: s.run.hp,
         hpMax: s.run.hpMax,
         lost: s.run.hpMax - s.run.hp,
         iframes: +s.run.iframes.toFixed(2),
+        particles: drawn,
         ...look,
       };
     }, 90);

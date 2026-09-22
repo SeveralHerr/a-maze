@@ -320,4 +320,7 @@ export const PARTICLE_COLORS = Object.freeze({
   sparkPale: C.gemSpec,
   dust: C.cobLight,
   arcane: C.arcLight,
+  // Blood. `fireDeep` rather than a new palette entry: the palette stands at 251 of the 256 the
+  // colormap can index, and a dark red-brown under a guttering torch at 240p is what this is.
+  blood: C.fireDeep,
 });
