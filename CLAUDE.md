@@ -336,6 +336,22 @@ of these were 90% finished and the remaining work was wiring, not art.
   aborts on the missing pathspec and stages *nothing*, and the commit then quietly captures only
   what was already staged. The tell is a commit whose diffstat is smaller than the work. Check
   `git show --stat` after any commit whose `add` listed more than one path.
+- **A commit message is prose; a shell is a parser.** Write any message longer than one line to
+  a file in the scratchpad and pass `git commit -F` — never `-m` with a here-string, and never
+  `echo`/`Out-File` to build the file, which has the identical problem. The audio gate lost a
+  commit to `master -> [compressor] -> [limiter] -> destination` inside a PowerShell `@'…'@`
+  here-string sent to the **Bash** tool: the two shells do not share here-string syntax, the
+  quoting collapsed, the `>` became redirects, and three zero-byte files named `destination`,
+  `[compressor]` and `[limiter]` appeared in the repo root. Untracked, so the next targeted
+  `git add` would have missed them and a `git add -A` would have committed them — and `>` on an
+  existing path would have emptied it instead. The errors name words from the middle of your own
+  prose (`command not found: the`, `pathspec 'catch' did not match`), because that is literally
+  what ran. So `git status --porcelain` after every commit is not just "is it clean" — it is the
+  only thing that sees redirect debris. Skill: `shell-safe-commit-message`.
+- **A test COUNT is a measurement too.** This round's suite reports 1,039 tests where iteration 35
+  recorded 1,047 for a suite that has since *gained* eleven — so one of the two numbers was
+  transcribed rather than read. Take the count from the runner's own output in the same run you
+  are reporting, and if it disagrees with the last entry, say so rather than quietly picking one.
 
 ## Single Loop Learning
 Learn from the tasks you complete:
