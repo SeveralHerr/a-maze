@@ -456,7 +456,22 @@ try {
   await browser.close();
 }
 
-fs.writeFileSync(path.join(OUT, 'report.json'), JSON.stringify(report, null, 2));
+// A partial run (`--only`) must not erase the full run's evidence: merge by shot name, keeping the
+// newest entry for each. The first version overwrote the file, so one re-shot subject left a report
+// claiming a single verified shot — and an adversarial reader rightly called the other ten unproven.
+const reportPath = path.join(OUT, 'report.json');
+if (WANT && fs.existsSync(reportPath)) {
+  try {
+    const prev = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+    const byName = new Map((prev.shots || []).map((s) => [s.name, s]));
+    for (const s of report.shots) byName.set(s.name, s);
+    report.shots = [...byName.values()];
+    report.partial = [...WANT];
+  } catch {
+    // A corrupt previous report is not a reason to lose this run's.
+  }
+}
+fs.writeFileSync(reportPath, JSON.stringify(report, null, 2));
 const failed = report.shots.filter((s) => !s.ok);
 console.log(`\n${report.shots.length - failed.length}/${report.shots.length} shots contain their subject; ${report.errors.length} page error(s) → ${path.relative(ROOT, OUT)}`);
 for (const e of report.errors.slice(0, 5)) console.log('  error:', e.split('\n')[0]);

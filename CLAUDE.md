@@ -193,10 +193,15 @@ the shutter. A shot whose check fails is reported FAILED and fails the run.
   item *was*. Move the CAMERA to the subject, not the subject to the camera — and where a shot
   really must mutate the world, assert something only a drawn subject could produce.
 - **Then measure what looks wrong.** Two of this wave's three art findings were impressions until
-  they were numbers ("a dead crawler is 137% of its standing height, where every other kind falls to
-  42–69%"), and the third impression — "the pickaxe looks like a flask" — was simply **false**, as a
-  palette-and-silhouette comparison showed in one command. Measure before reporting; it is cheaper
+  they were numbers ("a dead crawler stands 129% of its standing height, where every other kind falls
+  to 42–64%"), and the third impression — "the pickaxe looks like a flask" — was simply **false**, as
+  a palette-and-silhouette comparison showed in one command. Measure before reporting; it is cheaper
   than a wrong fix. Skill: `staged-subject-shots`.
+- **Then measure the measurement.** That 129% was first reported as 137%, because the bounding box
+  included the sprite's **cast shadow** — which lies on the floor and is not the body. A critic
+  re-measured excluding `SHADOW_INDEX` and got the truer number, and a better finding with it: the
+  dead crawler is 30% taller than the dead **Gorger**. State what your measurement includes, and
+  compare a new asset against the shipped set at one shared scale, not only against itself.
 
 ## A fan-out can be interrupted; leave it recoverable
 Two of this wave's three builders were killed mid-run by the session rate limit. It cost almost
