@@ -298,17 +298,41 @@ export function createCues({ now, rng, music, sfx, sfxNoise, setDuck, armHeartbe
   }
 
   /**
-   * Game over: two sagging detuned tones plus the torch being snuffed out.
+   * Game over: two sagging detuned tones over a sinking sine — and then the thing that actually
+   * killed you.
+   *
+   * WHY the second argument: `GameEvent.gameOver` carries `cause: EndCause` (`'torch'|'slain'`),
+   * and until it was passed through, the two endings were byte-identical cues — the same 12 nodes
+   * and 32 AudioParam operations. That would be merely a missed opportunity if the shared material
+   * were neutral, but it is not: the cue **led** with the snuff, a broadband hiss collapsing to
+   * nothing, which is the sound of a flame being pinched out. A player eaten by a Gorger with two
+   * thirds of a tank left was being told their torch had gone out. `menus.js` branches its heading
+   * on the same field and `src/state/sim.js` sets it; this was the last consumer that dropped it.
+   *
+   * So the ending-specific half is the only half that differs:
+   * - `'torch'` keeps the snuff (5.2 kHz → 260 Hz), because the torch really did go out.
+   * - `'slain'` gets a body instead: a low, wet, fast-closing thud (900 → 120 Hz) with the dread
+   *   growl's own register under it (62 Hz sawtooth, sagging to 40). Its 3rd partial at 186 Hz is
+   *   what carries the weight on a phone speaker — the small-speaker invariant applies to a death
+   *   as much as to a heartbeat, and a death that only exists at 62 Hz does not exist on a phone.
+   *
    * @param {boolean} [newBest] the run beat the stored record — the only moment in the game worth
    *   a major chord, and until now a record run sounded exactly like a bad one.
+   * @param {boolean} [slain] the run ended in combat (`cause === 'slain'`) rather than in the dark.
    */
-  function playGameOver(newBest) {
+  function playGameOver(newBest, slain) {
     const t = now();
     sfx('sawtooth', 330, 82.4, t, 0.03, 1.5, 0.12, PRI.STING, 0.5);
     sfx('sawtooth', 392, 98, t + 0.14, 0.03, 1.45, 0.1, PRI.STING, 0.5);
     sfx('sine', 165, 41, t + 0.05, 0.02, 1.7, 0.09, PRI.STING);
-    // The snuff: broadband hiss collapsing to nothing, like a flame pinched out.
-    sfxNoise('lowpass', 5200, 260, 0.8, t, 0.01, 0.55, 0.22, PRI.STING, 0.3);
+    if (slain) {
+      // Killed: the body hitting the floor, and the dark closing over it.
+      sfxNoise('lowpass', 900, 120, 1.1, t, 0.002, 0.5, 0.3, PRI.STING, 0.25);
+      sfx('sawtooth', 62, 40, t, 0.02, 1.4, 0.16, PRI.STING, 0.35, 3, 0.35);
+    } else {
+      // The snuff: broadband hiss collapsing to nothing, like a flame pinched out.
+      sfxNoise('lowpass', 5200, 260, 0.8, t, 0.01, 0.55, 0.22, PRI.STING, 0.3);
+    }
     if (newBest) {
       // Placed after the snuff, not over it: the torch dies, *then* the score speaks.
       for (let i = 0; i < NEW_BEST_TRIAD.length; i++) {

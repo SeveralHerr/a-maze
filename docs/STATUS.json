@@ -1,6 +1,6 @@
 {
-  "updated": "2026-09-22T10:06:47.612Z",
-  "iteration": 35,
+  "updated": "2026-09-22T10:59:59.170Z",
+  "iteration": 36,
   "passThreshold": 8.5,
   "wave": "deep",
   "waves": {
@@ -773,10 +773,13 @@
     "audio": {
       "score": 8.2,
       "pass": false,
-      "lastScoredRound": 2,
       "errors": 0,
-      "note": "1 blocker/high issue(s); 8.2 < 8.5",
-      "verdict": "Premium-tier synthesis engineering with one real gameplay-audio miss. Measured, not assumed: a 30 s live combat soak with node accounting shows 1108 created / 1070 disconnected, outstanding ending below the post-unlock count, heap 13.1 -> 11.6 MB, voices peaking 9 of 24, 0 stolen, 0 dropped, 0 failures, zero console/page errors. A destination tap over 25 s at full volume peaked 0.578 with zero samples over 1.0. Hidden-tab suspend/resume verified live; with AudioContext deleted the page plays silently with state 'absent' and no errors. 80 tests pass, tsc clean, coverage 94-100%. The synthesis is the best in the repo: a generated stereo IR rather than a delay line, an exact 3:2 drone with the portal an octave above, a phrase engine obeying real melodic rules. What keeps it under 8.5 is one HIGH: events.js:153 discards gameOver.cause, so a player slain by a creature hears the torch being snuffed out - the exact defect sim.js:1237 documents as the one field that must differ and that menus.js already fixed, invisible to the type-level gate because it enumerates event types and never payload fields. Three mediums behind it: the tanh curve's permanent -3.2 dBFS ceiling, 111 ms of main thread burned in unlock() with no gate bounding it, and createDynamicsCompressor unguarded."
+      "lastScoredRound": 3,
+      "note": "1 medium issue(s); 8.2 < 8.5. The round-2 HIGH and two of the three mediums are closed AND gated.",
+      "verdict": "REVISED to 8.2 from 8.2-at-round-2 with the round-2 HIGH closed: the one gameplay-audio miss is fixed and, more to the point, it is now held down by a gate that was driven RED on the pre-fix code. (1) THE HIGH: `events.js` discarded `gameOver.cause`, so the two endings were byte-identical cues and a player eaten by a Gorger was told their torch had gone out — the one field `sim.js` documents as having to differ and that `menus.js` already branches on. `playGameOver(newBest, slain)` now keeps the two sagging sawtooths and the 165→41 Hz sine shared; `'torch'` keeps the 5.2 kHz→260 Hz snuff and `'slain'` gets a low wet thud (900→120 Hz) over the dread growl's own register (62 Hz sawtooth sagging to 40), whose 3rd partial at 186 Hz satisfies the small-speaker invariant. An unknown future cause falls back to the snuff. (2) The gate that missed it is fixed at the level it missed it AT: the contract gate enumerated event TYPES, and a type-level gate cannot see a missing field. `audio.test.mjs` now parses the FIELD list of every `GameEvent` member out of `src/core/types.js` and requires each field to be referenced in that event's `case` arm or waived by name with a reason, with floors (>= 10 members, >= 30 fields) so a reformatted typedef fails instead of passing vacuously, plus a stale-waiver twin. (3) MEDIUM closed: `createDynamicsCompressor` was the last of four optional WebAudio constructors still unguarded, and being the FIRST node `buildGraph()` builds, its TypeError propagated into `unlock()`'s catch and killed the engine permanently on an exotic context — the exact opposite of the module's 'degrades to a silent no-op' invariant. The output chain is now master → [compressor] → [limiter] → destination with both middle stages droppable. The gate is a loop over every optional constructor with a vacuity control, and FakeCtx's new `omit:[…]` THROWS on an unknown name so a typo cannot make a case pass by testing nothing. (4) MEDIUM closed: the tanh ceiling is no longer a bare constant with a comment. The test now reads the shipped curve and asserts both halves of what it is for — it FIRES (any input at or past full scale comes out under the ceiling) and stays SILENT (at the measured operating peak of 0.755 the tax is 2.01 dB, not the 3.16 dB a full-scale reading suggests), with the headroom stated as a BAND rather than a pin. (5) The 'Allocation-free per frame' invariant was an absolute claim with nothing measuring it, and it was false: a silent playing frame costs ~36 B of boxed doubles (36.2–38.9 over ten runs, idle 33.8–37.1). Rewritten to the measured truth and GATED at 64 B in `alloc.test.mjs` with a ~135 B negative control. Getting there exposed that the alloc harness's attribution regex descended exactly one directory, so eleven of the audio module's twelve files were invisible to it — an audio case bolted on as it stood would have reported a blameless 0 B. Widened, and a `lastAttributed` set now lets a gate assert WHERE it charged, not just how much. (6) Housekeeping: six dead closure locals deleted (the live copies moved to `cues.js`/`cues-combat.js` in the 2,760-line split), and `cues-deep.js`'s header stopped advertising `playSpikes`, a name that exists nowhere in the repo, in place of the real `spikeStab`. ONE MEDIUM REMAINS OPEN: `unlock()` burns ~111 ms of main thread building the graph and the generated stereo IR, and nothing bounds it. It is unmeasured here, not fixed. Integrator gates: npm test 57/57 files (1,039 tests as the runner counts them, 88 in audio.test.mjs and 7 in alloc.test.mjs, 0 skipped), typecheck clean, `npm audit --omit=dev` 0 vulnerabilities. Three mutants driven RED to prove the new gates guard what they name: dropping `cause` again, un-guarding the compressor, and reverting the attribution regex.",
+      "issues": [
+        "MEDIUM (open): unlock() burns ~111 ms of main thread building the graph and the generated stereo IR, and no gate bounds it. Measured once in round 2; not re-measured and not fixed in this round."
+      ]
     },
     "input": {
       "score": 8.7,
@@ -1410,6 +1413,21 @@
         "audit": "npm audit --omit=dev — 0 vulnerabilities (zero runtime dependencies)",
         "shotUi": "11 shots, 0 overlapping control pairs, 0 console errors",
         "mutants": "9/9 driven red"
+      }
+    },
+    {
+      "iteration": 36,
+      "updated": "2026-09-22T10:59:59.170Z",
+      "wave": "lite-gauntlet",
+      "module": "audio",
+      "score": 8.2,
+      "note": "Lite gauntlet: audio revised at 8.2/10, still under the 8.5 bar with one medium open (unlock()'s ~111 ms, unmeasured this round). Builder closed the round-2 HIGH (events.js dropped gameOver.cause, so a slain player heard the torch snuff) and two of the three mediums (createDynamicsCompressor was the last unguarded optional constructor AND the first node buildGraph() builds, so its TypeError killed the engine permanently; the tanh ceiling was a bare constant). It also caught that the 'Allocation-free per frame' invariant was an absolute claim with no gate and simply false (~36 B/frame of boxed doubles), rewrote it to the measured truth and gated it at 64 B with a ~135 B negative control — which required fixing alloc.test.mjs's attribution regex, that descended exactly one directory and so could not see eleven of the audio module's twelve files. The gate that missed the HIGH is fixed at the level it missed it at: audio.test.mjs now derives the FIELD list of every GameEvent member from src/core/types.js, not just the type list, with floors against a vacuous parse and a stale-waiver twin. Integrator ran npm test (57 files, 0 skipped), typecheck and npm audit --omit=dev, and drove 3 mutants RED on the pre-fix code to prove the new gates actually guard what they name.",
+      "gates": {
+        "tests": "57/57 files, 1,039 tests as tools/test.mjs counts them, 0 skipped (audio.test.mjs 88, alloc.test.mjs 7). NOTE: iteration 35 recorded 1,047 for a suite that has since GAINED 11 tests; the runner-reported number is the one measured here.",
+        "typecheck": "clean",
+        "audit": "npm audit --omit=dev — 0 vulnerabilities (zero runtime dependencies)",
+        "mutants": "3/3 driven red (cause dropped, compressor un-guarded, attribution regex reverted)",
+        "notRun": "verify.mjs, shot-ui.mjs, shot-deep.mjs, validate-mazes, stress — browser/maze gates, not this module"
       }
     }
   ],

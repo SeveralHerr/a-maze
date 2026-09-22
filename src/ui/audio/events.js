@@ -153,7 +153,10 @@ export function createEventRouter({
         break;
       case 'gameOver':
         disarmHeartbeat();
-        if (!muted) cues.playGameOver(e.newBest === true);
+        // `cause` decides which half of the cue plays: the torch going out, or a death. Dropping
+        // it told a slain player their light had failed (see `playGameOver`). An unknown future
+        // cause falls back to the torch snuff, which is the ending the game had first.
+        if (!muted) cues.playGameOver(e.newBest === true, e.cause === 'slain');
         break;
       case 'phase':
         onPhase(e.from, e.to, muted, uiAnswered);

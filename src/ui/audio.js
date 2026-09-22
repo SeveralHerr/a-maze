@@ -73,10 +73,18 @@
  *   fire while a context is suspended) and disposes the short-lived tails of stolen voices.
  * - **One sound per action.** Several paths can answer the same input (the menus blip *and* the
  *   resulting phase change), so the phase handler defers to a menu blip it can see (`uiAnswered`).
- * - **Allocation-free per frame.** `update()` touches only numbers and pre-allocated objects; it
- *   allocates nothing unless it actually schedules a new sound (music pluck / heartbeat), which
- *   happens at most a few times per second. Voice stealing reuses a fixed ring of retiring slots,
- *   and the phrase engine plays from pre-allocated typed arrays.
+ * - **Allocation-bounded per frame.** `update()` touches only numbers and pre-allocated objects.
+ *   It builds no objects, arrays, strings or closures; what it does cost is **~36 B/frame of
+ *   boxed doubles** (36.2–38.8 measured over ten runs; an idle `update(null)` 33.8–37.1), the
+ *   HeapNumbers V8 allocates when a double is written into a closure-context slot — `lastUpdateT`,
+ *   `duck`, `phaseMusic`, `pluckNext`, `crackleNext`. That is 2.2 kB/s, inside the overlay's own
+ *   256 B/frame budget, and it is **gated** at 64 B/frame in `src/ui/alloc.test.mjs` with a
+ *   negative control at ~135 B, so one object literal added to this path fails the build. (This
+ *   invariant read "allocates nothing" for two waves and nothing measured it; an absolute claim
+ *   with no gate is decoration, and this one was false.) Scheduling a sound costs more by design —
+ *   a frame that plays a pluck or a heartbeat measures 152–168 B — which is the few-times-a-second
+ *   case the budget deliberately does not cover. Voice stealing reuses a fixed ring of retiring
+ *   slots, and the phrase engine plays from pre-allocated typed arrays.
  * - **Audible on small speakers.** Phone speakers roll off below ~250 Hz and laptops below ~150 Hz,
  *   so every body cue (heartbeat, bump, footstep) pairs its low thump with a transient or harmonic
  *   above 200 Hz. A gameplay warning that only exists at 40–68 Hz does not exist on a phone.
@@ -271,14 +279,13 @@ export function createAudio(options) {
   let heartNext = 0; //  next heartbeat time on the ctx clock (0 = disarmed)
   let pluckNext = 0; //  next music pluck time on the ctx clock
   let crackleNext = 0; // next torch crackle time on the ctx clock
-  let comboCount = 0;
-  let comboUntil = 0; //  ctx time at which the gem combo lapses
-  let lastStepAt = -1; //  rate limit so a stuck footstep event storm cannot machine-gun
-  /** Audio-clock time of the last wake cue, for the pack rate limit (see `playWake`). */
-  let lastWakeAt = -1e9;
-  let lastMapAt = -Infinity; //  rate limit for the map-scroll cue (see `playMap`)
   let lastUpdateT = -1; // ctx time of the previous update(), -1 = never
-  let lastUiSoundAt = -1; // ctx time of the last UI blip, whatever path played it
+  // NOTE: the per-cue memory that used to sit here too — the gem combo ladder and the footstep,
+  // map-scroll, wake and UI-blip rate limits — moved with the cues it belongs to (`cues.js`,
+  // `cues-combat.js`) in the 2 760-line split, and the copies left behind were never read again.
+  // They were deleted once `tsc --noUnusedLocals` could name them, and the gate in
+  // `audio.test.mjs` ("no dead locals…") is what stops them growing back: a reader auditing the
+  // footstep rate limit in the composition root must not find a second, stale answer here.
 
   /**
    * The voice pool. Built here rather than at unlock so its arrays exist before the context does:

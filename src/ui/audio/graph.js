@@ -110,27 +110,47 @@ export function createGraph({ nodes, now, rng, seed, key, depth01 }) {
    * @returns {boolean} false when the graph could not be built
    */
   function buildGraph() {
-    const comp = keep(nodes.ctx.createDynamicsCompressor());
-    pSet(comp.threshold, AUDIO.COMP.threshold, 0);
-    pSet(comp.knee, AUDIO.COMP.knee, 0);
-    pSet(comp.ratio, AUDIO.COMP.ratio, 0);
-    pSet(comp.attack, AUDIO.COMP.attack, 0);
-    pSet(comp.release, AUDIO.COMP.release, 0);
+    // The output chain: master → [compressor] → [limiter] → destination, with BOTH middle stages
+    // optional.
+    //
+    // WHY the compressor is guarded: it is the first node this function builds, and on a context
+    // that does not implement `createDynamicsCompressor` the `TypeError` used to propagate out of
+    // `buildGraph()` into `unlock()`'s catch — which marks the engine dead with reason `'failed'`
+    // and tears the graph down for the rest of the session. A locked-down or exotic browser was
+    // therefore reported as a bug in this module and went silent permanently, which is precisely
+    // what the "never throws / degrades to a silent no-op" invariant (`audio.js`) promises not to
+    // happen. The other three optional constructors in this module — `createWaveShaper`
+    // (`rooms.js`), `createConvolver` and `createStereoPanner` (below) — were already guarded;
+    // this was the last one that was not. Losing it costs the level-riding, not the safety: the
+    // limiter below is what makes a sample above 1.0 arithmetically impossible.
+    const comp =
+      typeof nodes.ctx.createDynamicsCompressor === 'function'
+        ? keep(nodes.ctx.createDynamicsCompressor())
+        : null;
+    if (comp) {
+      pSet(comp.threshold, AUDIO.COMP.threshold, 0);
+      pSet(comp.knee, AUDIO.COMP.knee, 0);
+      pSet(comp.ratio, AUDIO.COMP.ratio, 0);
+      pSet(comp.attack, AUDIO.COMP.attack, 0);
+      pSet(comp.release, AUDIO.COMP.release, 0);
+    }
 
     // Final safety net. The compressor's 4 ms attack lets a transient through when a dozen cues
     // land on the same frame (measured: 1.32 peak on a 60-event stress burst), and a sample above
     // 1.0 is a hard digital click on the way out. tanh soft-clips it with no audible effect below
     // the knee. Optional: a context without createWaveShaper simply keeps the compressor's output.
     const limiter = buildLimiter(nodes.ctx);
-    if (limiter) {
-      connect(comp, keep(limiter));
-      connect(limiter, nodes.ctx.destination);
-    } else {
-      connect(comp, nodes.ctx.destination);
-    }
+    if (limiter) keep(limiter);
+
+    // Whatever stages exist, in order, always ending at the destination: a missing stage drops out
+    // of the chain rather than breaking it, so `master` is audible on every context that can make
+    // a GainNode at all.
+    const afterComp = limiter || nodes.ctx.destination;
+    if (comp) connect(comp, afterComp);
+    if (limiter) connect(limiter, nodes.ctx.destination);
 
     master = keep(nodes.newGain(0));
-    connect(master, comp);
+    connect(master, comp || afterComp);
 
     sfxBus = keep(nodes.newGain(1));
     connect(sfxBus, master);

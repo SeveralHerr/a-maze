@@ -37,6 +37,15 @@ const FRAMES = 3000;
 /** Frames run first, so the profile measures optimised code rather than the interpreter. */
 const WARM_FRAMES = 6000;
 
+/**
+ * Which shipped files the last `bytesPerFrame()` actually charged, relative to `src/`. A budget
+ * assertion says how much was attributed; this says WHERE FROM, which is the other half of
+ * trusting it: the attribution regex used to descend exactly one directory, so a measurement of
+ * `src/ui/audio/` code would have reported a blameless 0 B while the frame allocated freely.
+ * @type {Set<string>}
+ */
+const lastAttributed = new Set();
+
 /** @type {any} */
 let session = null;
 try {
@@ -52,18 +61,21 @@ try {
  * Bytes allocated per frame by `frame`, from a sampling heap profile that includes objects already
  * collected by the minor and major GCs.
  * @param {() => void} frame
+ * @param {number} [frames] samples to take (default `FRAMES`)
+ * @param {number} [warm] frames to run first (default `WARM_FRAMES`)
  * @returns {Promise<number>}
  */
-async function bytesPerFrame(frame) {
-  for (let i = 0; i < WARM_FRAMES; i++) frame();
+async function bytesPerFrame(frame, frames = FRAMES, warm = WARM_FRAMES) {
+  for (let i = 0; i < warm; i++) frame();
   await session.post('HeapProfiler.startSampling', {
     samplingInterval: 32,
     includeObjectsCollectedByMajorGC: true,
     includeObjectsCollectedByMinorGC: true,
   });
-  for (let i = 0; i < FRAMES; i++) frame();
+  for (let i = 0; i < frames; i++) frame();
   const { profile } = await session.post('HeapProfiler.stopSampling');
   let total = 0;
+  lastAttributed.clear();
   /**
    * Only allocations made **by the frame** count: samples in a `src/ui` or `src/core` frame (this
    * file's frame closures included — V8 may inline overlay code into them), and in a builtin (no
@@ -75,19 +87,29 @@ async function bytesPerFrame(frame) {
    */
   const walk = (node, parentIsUi) => {
     const url = String(node.callFrame.url);
-    const isUi = /\/src\/(ui|core)\/[^/]+\.m?js$/.test(url) && node.callFrame.functionName !== 'bytesPerFrame';
+    // `.+` rather than `[^/]+`: the old pattern descended exactly one directory, so every file in
+    // `src/ui/audio/` — eleven of the audio module's twelve — was invisible to it. Adding audio to
+    // this harness with that regex in place would have produced a green result that measured
+    // nothing at all, which is worse than no gate. A `.test-util.mjs` file is excluded on purpose:
+    // the fakes' own bookkeeping (a FakeCtx recording every AudioParam op, a fake canvas) is test
+    // scaffolding, not shipped code, and charging it to the frame measures the harness.
+    const isUi =
+      /\/src\/(ui|core)\/.+\.m?js$/.test(url) &&
+      !/\.test-util\.m?js$/.test(url) &&
+      node.callFrame.functionName !== 'bytesPerFrame';
     const inUi = isUi || (parentIsUi && url === '');
     if (inUi) {
+      if (isUi) lastAttributed.add(url.replace(/^.*\/src\//, 'src/'));
       total += node.selfSize;
       if (process.env.ALLOC_TRACE && node.selfSize > 0) {
         const where = `${node.callFrame.functionName} ${url.split('/').pop()}:${node.callFrame.lineNumber + 1}`;
-        console.log(`    ${(node.selfSize / FRAMES).toFixed(1)} B/frame  ${where}`);
+        console.log(`    ${(node.selfSize / frames).toFixed(1)} B/frame  ${where}`);
       }
     }
     for (const child of node.children) walk(child, isUi);
   };
   walk(profile.head, false);
-  return total / FRAMES;
+  return total / frames;
 }
 
 const skip = session === null ? 'node:inspector is unavailable' : false;
@@ -253,4 +275,151 @@ test('the budget is meaningful: a frame that builds an options literal per text 
   });
   assert.ok(kept[0] !== null);
   assert.ok(bytes > BUDGET_BYTES_PER_FRAME, `the control allocated ${bytes.toFixed(1)} B per frame`);
+});
+
+// ══════════════════════════════════════════════════════════════════════════════════════════════
+// Audio (§4.6): the per-frame `update()`
+// ══════════════════════════════════════════════════════════════════════════════════════════════
+//
+// `src/ui/audio.js` advertises, in its own invariant list, that `update()` "allocates nothing
+// unless it actually schedules a new sound". Nothing read that claim, and it is not true: a silent
+// playing frame allocates ~36–38 B and an idle `update(null)` ~34–36 B, essentially all of it
+// HeapNumbers boxed when a double is written into a closure-context slot (`lastUpdateT`, `duck`,
+// `phaseMusic`, `pluckNext`, `crackleNext`). That is small — 2.2 kB/s, well inside the overlay's
+// own 256 B budget — so the defect was never the number. It was an absolute claim with no gate,
+// sitting on the one file in the module whose cost is paid sixty times a second.
+//
+// Measured here across ten runs (Node 24): silent playing 36.2–38.8 B/frame, idle 33.8–37.1, and
+// the negative control — the same frame plus ONE small record — 134.4–136.7. The budget below is
+// ~1.7x the worst real frame and ~0.47x the control, so it fires where it must (a per-frame object
+// added to `update()`) and stays silent where it must (the profiler's own run-to-run jitter, which
+// is under 2 B).
+//
+// A frame that DOES schedule a sound is a different promise and is deliberately not gated here: it
+// measures 152–168 B/frame, and "a pluck costs a few objects" is what the invariant already says.
+
+/** Bytes an audio frame that schedules nothing may allocate. Worst measured: 38.8. */
+const AUDIO_BUDGET_BYTES_PER_FRAME = 64;
+
+/**
+ * Samples / warm-up for the audio cases, both much larger than the overlay's.
+ *
+ * WHY: at the overlay's 3 000/6 000 an audio frame measured 115–120 B, and at 40 000/25 000 the
+ * SAME frame measures 36–38. The difference is not the code — it is that a per-case constant (the
+ * profiler's own start-up, and the frames V8 runs before it settles on an optimised `update`)
+ * divides by 3 000 instead of by 40 000. An audio frame is ~40 B where an overlay frame is ~100;
+ * amortising a fixed cost over a cheap frame is exactly where a small sample lies to you. These
+ * counts are where the number stops moving: ten runs gave 36.2–38.8 silent and 33.8–37.1 idle.
+ * (The overlay's own cases keep their counts: their numbers are stable there and they are not
+ * this builder's to re-tune.)
+ */
+const AUDIO_FRAMES = 40000;
+const AUDIO_WARM_FRAMES = 25000;
+
+const { makeAudio, makeState } = await import('./audio-fake.test-util.mjs');
+
+/**
+ * An unlocked engine on a fake context, plus a playing state.
+ * The clock is advanced by writing `currentTime` rather than through the fake's `advance()`: what
+ * is being measured is the module's own per-frame arithmetic, and `advance()` would add the
+ * fake's `onended` bookkeeping to every frame.
+ * @param {number} volume
+ */
+function audioFrameFixture(volume) {
+  const { ctx, audio } = makeAudio();
+  audio.unlock();
+  const state = makeState({ phase: 'playing' });
+  state.settings.volume = volume;
+  return { ctx, audio, state };
+}
+
+test('the audio measurement can actually see src/ui/audio/* (the regex used to stop one level up)', { skip }, async () => {
+  // Before any budget is believed, prove the attribution reaches the files the budget is about.
+  // `bytesPerFrame`'s old pattern was `/\/src\/(ui|core)\/[^/]+\.m?js$/` — exactly one directory
+  // deep — so all eleven `src/ui/audio/*.js` files were invisible to it and an audio case bolted
+  // on as it stood would have measured nothing and reported a blameless 0 B.
+  //
+  // A frame that schedules a real cue allocates unmistakably inside the submodules (`synth.js`
+  // builds the voice, `webaudio.js` makes the nodes, `voices.js` books them), so this control is
+  // not sampling-dependent the way a 0.05 B/frame trickle would be.
+  const { ctx, audio, state } = audioFrameFixture(1);
+  const bytes = await bytesPerFrame(() => {
+    ctx.currentTime += 1 / 60;
+    audio.update(state);
+    audio.handle([{ type: 'bump', strength: 0.6 }], state);
+  });
+  const submodules = [...lastAttributed].filter((f) => f.startsWith('src/ui/audio/'));
+  assert.ok(bytes > 0, 'a frame that schedules a cue allocates something');
+  assert.ok(
+    submodules.length >= 3,
+    `the profile must charge src/ui/audio/* files, not just audio.js (saw: ${[...lastAttributed].join(', ')})`,
+  );
+});
+
+test('the audio engine stays inside its per-frame allocation budget', { skip }, async (t) => {
+  // A silent playing frame: the mixer smoothing, the portal bearing, the torch bed, the heartbeat
+  // window, the dread layer and the music scheduler all run — they just do not schedule anything.
+  // This is the frame the "allocates nothing" claim is about, and the one that runs in a muted
+  // tab for a whole descent.
+  {
+    const { ctx, audio, state } = audioFrameFixture(0);
+    const bytes = await bytesPerFrame(() => {
+      ctx.currentTime += 1 / 60;
+      audio.update(state);
+    }, AUDIO_FRAMES, AUDIO_WARM_FRAMES);
+    // Even a silent frame runs through the submodules (the music scheduler, the voice reap), so
+    // the budget above is not a measurement of `audio.js` alone. The control test above is what
+    // proves the attribution reaches them at all.
+    assert.ok(
+      lastAttributed.has('src/ui/audio.js'),
+      `the frame's own allocations must be charged to audio.js (saw: ${[...lastAttributed].join(', ')})`,
+    );
+    assert.ok(
+      bytes <= AUDIO_BUDGET_BYTES_PER_FRAME,
+      `audio silent frame: ${bytes.toFixed(1)} B allocated per frame (budget ${AUDIO_BUDGET_BYTES_PER_FRAME})`,
+    );
+    assert.equal(audio.stats().failures, 0, 'the measured frames did not throw');
+    t.diagnostic(`audio silent frame: ${bytes.toFixed(1)} B/frame (budget ${AUDIO_BUDGET_BYTES_PER_FRAME})`);
+  }
+
+  // `update(null)` — the title screen before a run exists, and the defensive path main.js takes
+  // when there is no state yet. It must be at least as cheap as a playing frame.
+  {
+    const { audio } = audioFrameFixture(0);
+    const bytes = await bytesPerFrame(() => audio.update(null), AUDIO_FRAMES, AUDIO_WARM_FRAMES);
+    assert.ok(
+      bytes <= AUDIO_BUDGET_BYTES_PER_FRAME,
+      `audio idle frame: ${bytes.toFixed(1)} B allocated per frame (budget ${AUDIO_BUDGET_BYTES_PER_FRAME})`,
+    );
+    t.diagnostic(`audio idle frame:   ${bytes.toFixed(1)} B/frame (budget ${AUDIO_BUDGET_BYTES_PER_FRAME})`);
+  }
+});
+
+test('the audio budget is meaningful: one small record per frame exceeds it', { skip }, async (t) => {
+  // The negative control, the same shape as the overlay's above: a frame that is otherwise inside
+  // the budget, plus ONE object literal, must fail the same measurement the real frames pass.
+  //
+  // It has to be retained to be measured. A literal assigned to a variable nothing ever reads is
+  // scalar-replaced by V8's escape analysis and costs zero — the first two attempts at this
+  // control read 33.5 B/frame, i.e. LESS than the bare frame, which would have shipped a control
+  // that proves nothing. The ring is read back below, so the objects genuinely exist.
+  const { ctx, audio, state } = audioFrameFixture(0);
+  /** @type {any[]} */
+  const ring = [null, null, null, null];
+  let i = 0;
+  const bytes = await bytesPerFrame(
+    () => {
+      ctx.currentTime += 1 / 60;
+      audio.update(state);
+      ring[i++ & 3] = { x: state.player.x, y: state.player.y, angle: state.player.angle };
+    },
+    AUDIO_FRAMES,
+    AUDIO_WARM_FRAMES,
+  );
+  assert.ok(ring[0] !== null && typeof ring[0].angle === 'number', 'the control really built the records');
+  assert.ok(
+    bytes > AUDIO_BUDGET_BYTES_PER_FRAME,
+    `the control allocated ${bytes.toFixed(1)} B per frame — the budget no longer catches one object`,
+  );
+  t.diagnostic(`audio control:      ${bytes.toFixed(1)} B/frame (budget ${AUDIO_BUDGET_BYTES_PER_FRAME})`);
 });

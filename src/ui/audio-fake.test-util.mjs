@@ -120,6 +120,16 @@ export class FakeCtx {
     this.resumes = 0;
     this.suspends = 0;
     this.closes = 0;
+    // Platforms differ in which OPTIONAL constructors they implement, and every one of them is a
+    // `typeof … === 'function'` guard in `audio/graph.js` / `audio/rooms.js`. A guard whose false
+    // branch no test can reach is not a guard: `createDynamicsCompressor` was unguarded for two
+    // review rounds precisely because this fake always implemented it. `omit` shadows the named
+    // prototype methods with `undefined`, which is exactly what a context that lacks them looks
+    // like. Constructor names are validated so a typo cannot quietly make the case a no-op.
+    for (const name of opts.omit || []) {
+      if (typeof this[name] !== 'function') throw new Error(`FakeCtx: omit('${name}') — no such method`);
+      this[name] = undefined;
+    }
   }
   createGain() {
     const n = new FakeNode(this, 'gain');
@@ -289,16 +299,21 @@ export function graphOf(ctx) {
   };
 }
 
-/** Build an audio engine on a fresh fake context. */
+/**
+ * Build an audio engine on a fresh fake context. `omit: ['createX', …]` is a FakeCtx option, not a
+ * `createAudio` one: it removes optional WebAudio constructors so the graph builder's guards can
+ * be exercised. Everything else is passed straight through to `createAudio`.
+ */
 export function makeAudio(overrides = {}) {
-  const ctx = new FakeCtx();
+  const { omit, ...audioOpts } = overrides;
+  const ctx = new FakeCtx({ omit });
   const audio = createAudio({
     contextFactory: () => ctx,
     doc: null,
     seed: 1234,
     volume: 1,
     music: 0.6,
-    ...overrides,
+    ...audioOpts,
   });
   return { ctx, audio };
 }

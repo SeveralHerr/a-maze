@@ -7,7 +7,11 @@
  * leaving with your light, and the Gorger is — by design — a creature the player hears long before
  * they see it. Three families live here:
  *
- * - **Stone and steel** — `playWallHit`, `playWallBreak`, `playDigDeny`, `playPick`, `playSpikes`.
+ * - **Stone and steel** — `playWallHit`, `playWallBreak`, `playDigDeny`, `playPick`, and
+ *   `spikeStab` — which is NOT in the public cue set: `cues.js` destructures it out because it
+ *   is the steel half of `playPlayerHit` (wiring), not a thing that happens in the game
+ *   (vocabulary). It used to be listed here as `playSpikes`, a name nothing in the repo ever
+ *   had, so a reader grepping for it found nothing at all.
  * - **The torch changing hands** — `playTorchStolen`, `playTorchBack` (the second is a relative of
  *   the Ember Reserve rekindle: the same intake, catch and rising fifth, shorter, because the flame
  *   is coming back rather than being born).

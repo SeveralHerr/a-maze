@@ -12,7 +12,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 import { createAudio, AUDIO } from './audio.js';
 import { FakeCtx, FakeSource, graphOf, makeAudio, makeState } from './audio-fake.test-util.mjs';
@@ -21,6 +24,25 @@ import { FakeCtx, FakeSource, graphOf, makeAudio, makeState } from './audio-fake
 // `src/core` only. This import exists so the constants audio.js documents as "mirrors balance.js"
 // are ASSERTED against balance.js instead of against a second hand-copied literal.
 import { FUEL, PLAYER } from '../state/balance.js';
+
+/**
+ * The TypeScript compiler, if this repo has one. `typescript` is a dev-only tool that is not in
+ * `package.json`, so the gates that need it SKIP loudly rather than failing on a fresh clone —
+ * the same contract `src/ui/typecheck.test.mjs` uses, and the same reason.
+ * @param {import('node:test').TestContext} t
+ * @returns {any|null}
+ */
+function loadTypeScriptOrSkip(t) {
+  for (const from of [import.meta.url, new URL('../../package.json', import.meta.url).href]) {
+    try {
+      return createRequire(from)('typescript');
+    } catch {
+      // try the next resolution root
+    }
+  }
+  t.skip('no `typescript` resolvable from this repo (see src/ui/typecheck.test.mjs)');
+  return null;
+}
 
 // The fake WebAudio context lives in `audio-fake.test-util.mjs` (shared with `audio-deep.test.mjs`).
 
@@ -136,6 +158,65 @@ test('unlock builds master -> compressor -> destination with sfx and music buses
     assert.ok(curve[i] >= curve[i - 1], 'the transfer curve must be monotonic');
     assert.ok(Math.abs(curve[i]) < 1, 'the transfer curve can never output a clipped sample');
   }
+  // The ceiling the limiter is FOR, stated as a number — and the loudness it costs to have it.
+  //
+  // WHY both halves: `LIMIT_K` was a bare constant with a comment and no assertion, so the one
+  // thing the curve exists to guarantee (a sample above 1.0 is arithmetically impossible) and the
+  // one thing it costs (a global soft saturation applied to every sound in the game, forever) were
+  // both unstated. A reviewer measuring it at FULL SCALE reads a −3.16 dB tax and wants the
+  // constant changed; measured at the level the game actually reaches, it is −2.01 dB. The
+  // difference is not opinion, it is which input you evaluate at, so the operating point belongs
+  // in the test beside the ceiling.
+  //
+  // The operating point: over 40 s of real play at slider 1.0 the destination peaked at 0.5988,
+  // which inverts through this curve to a 0.755 pre-limiter peak. Both promises are asserted —
+  // it FIRES where it must (nothing above the ceiling gets out, whatever is fed in) and stays
+  // SILENT where it must (at the level the game actually plays at, it is a gentle saturation, not
+  // a limiter squashing the mix).
+  const k = AUDIO.LIMIT_K;
+  /** Read the shipped curve at an arbitrary input, exactly as WebAudio would (linear interp). */
+  const shape = (x) => {
+    const pos = ((Math.max(-1, Math.min(1, x)) + 1) / 2) * (curve.length - 1);
+    const i = Math.floor(pos);
+    return i >= curve.length - 1 ? curve[curve.length - 1] : curve[i] + (pos - i) * (curve[i + 1] - curve[i]);
+  };
+  const ceiling = Math.tanh(k) / k;
+  assert.ok(ceiling < 1, `the ceiling is below full scale (${ceiling.toFixed(4)})`);
+  // Fires: anything at or beyond full scale is held under the ceiling. The curve is what makes
+  // clipping impossible, and a WaveShaper clamps its input to [-1, 1] before reading the table.
+  for (const over of [1, 1.5, 4, 40]) {
+    assert.ok(shape(over) <= ceiling + 1e-6, `an input of ${over} still comes out under the ceiling`);
+  }
+  // Stays silent: at the game's measured operating peak the tax is small, and it is smaller still
+  // at ordinary levels. A `LIMIT_K` raised until the curve starts eating the mix fails here.
+  const taxDb = (x) => -20 * Math.log10(shape(x) / x);
+  assert.ok(taxDb(0.755) < 2.5, `at the measured operating peak the tax is ${taxDb(0.755).toFixed(2)} dB`);
+  assert.ok(taxDb(0.3) < 0.6, `a quiet cue is essentially untouched (${taxDb(0.3).toFixed(2)} dB)`);
+  // …and the headroom that buys is stated as a BAND, so "the game is quiet" is a number and not a
+  // feeling. A full-scale sum leaves the limiter this many dB below 0 dBFS:
+  //   > 1.5 dB — the limiter must actually do something. `k` small enough is an identity curve,
+  //     and then the compressor's 4 ms attack is the only thing between a twelve-cue frame
+  //     (measured peak 1.32) and a hard digital click. That mutation passed every other assertion
+  //     here, which is how the band came to be two-sided.
+  //   < 4 dB  — and it must not be a brickwall: past that it is throwing away master headroom the
+  //     game can never get back, on every sound, forever.
+  const headroomDb = -20 * Math.log10(ceiling);
+  assert.ok(headroomDb > 1.5, `the limiter is a no-op at this k (only ${headroomDb.toFixed(2)} dB of ceiling)`);
+  assert.ok(headroomDb < 4, `the ceiling costs ${headroomDb.toFixed(2)} dB of headroom at full scale`);
+
+  // Every tuning number the compressor is given comes from `AUDIO.COMP`, and the LIST is read off
+  // that frozen object rather than transcribed here. A hand-written list of five names beside the
+  // real one drifts in the member nobody copied; deriving it means a sixth parameter added to
+  // `AUDIO.COMP` and forgotten in `graph.js` fails this assertion instead of passing it.
+  // (Found by mutation: deleting the five `pSet` calls outright killed no test at all.)
+  const compParams = Object.keys(AUDIO.COMP);
+  assert.ok(compParams.length >= 4, `AUDIO.COMP names the compressor's parameters (${compParams.length})`);
+  for (const name of compParams) {
+    const set = ctx.ops.filter((o) => o.node === comp[0] && o.param === name && o.method === 'set');
+    assert.ok(set.length >= 1, `the compressor's ${name} is never written — AUDIO.COMP.${name} is decoration`);
+    assert.equal(set[set.length - 1].value, AUDIO.COMP[name], `compressor ${name} comes from AUDIO.COMP`);
+  }
+
   // The only thing allowed into the compressor is the master gain.
   const intoComp = ctx.connections.filter(([, b]) => b === comp[0]).map(([a]) => a);
   assert.equal(intoComp.length, 1);
@@ -263,6 +344,25 @@ test('the per-frame reap releases voices even when onended never fires', () => {
   ctx.currentTime += 5;
   audio.update(state);
   assert.equal(audio.stats().voices, 0, 'reap() cleaned up the orphaned voices');
+});
+
+test('dispose disconnects every node of the fixed graph, not just the ones it remembered', () => {
+  // The "leak-free" invariant says every node is disconnected, and `graph.js` delivers that by
+  // registering each one with `keep()` as it is built. A node that is built but never `keep()`ed
+  // is invisible to teardown and simply stays wired to the destination for the life of the page —
+  // and nothing noticed: dropping `keep()` from the limiter killed no test (found by mutation).
+  //
+  // So the list is read off the CONTEXT rather than transcribed: every node that exists when the
+  // graph has finished building must be disconnected once the engine is disposed.
+  const { ctx, audio } = makeAudio();
+  audio.unlock();
+  const built = ctx.nodes.filter((n) => n.kind !== 'destination');
+  // A floor, not a pin: the mixer is a dozen-odd nodes and grows; a filter that found nothing
+  // would make the loop below vacuous.
+  assert.ok(built.length >= 10, `the fixed graph was built (${built.length} nodes)`);
+  audio.dispose();
+  const stillWired = built.filter((n) => n.disconnects === 0).map((n) => `${n.kind}#${n.id}`);
+  assert.deepEqual(stillWired, [], `left connected after dispose: ${stillWired.join(', ')}`);
 });
 
 test('dispose stops and disconnects everything and is idempotent', () => {
@@ -764,6 +864,60 @@ test('a context without createWaveShaper still builds a working graph', () => {
   assert.ok(audio.stats().voices > 0);
 });
 
+test('every optional WebAudio constructor can be missing and the master still reaches the speakers', () => {
+  // WHY this is a loop and not one case: `createDynamicsCompressor` was the FIRST node
+  // `buildGraph()` builds and the only optional constructor in the file with no guard, so a
+  // context without it threw out of `buildGraph()` into `unlock()`'s catch — `built` stayed false,
+  // the engine was marked dead with reason `'failed'` and the graph was torn down for the rest of
+  // the session. A locked-down browser was reported as a bug in this module and went permanently
+  // silent, which is the exact outcome the "never throws / degrades to a silent no-op" invariant
+  // promises not to have. The guard existed for the other three, which is why only this one broke.
+  //
+  // Fixing the instance is half of it. Closing the class means the gate has to prove that EVERY
+  // optional constructor can be absent, so the next one added without a guard fails here.
+  const optional = ['createDynamicsCompressor', 'createWaveShaper', 'createConvolver', 'createStereoPanner'];
+  // A floor, not a pin: a fifth optional node does not need to edit this line, and a list that
+  // silently emptied would make the loop vacuous.
+  assert.ok(optional.length >= 4, 'the optional-constructor list is non-trivial');
+
+  for (const missing of [...optional, ...[optional]]) {
+    const names = Array.isArray(missing) ? missing : [missing];
+    const label = names.length > 1 ? 'all of them at once' : names[0];
+    // `makeAudio` validates the names, so a typo here throws instead of quietly testing nothing.
+    const { ctx, audio } = makeAudio({ omit: names });
+    assert.equal(audio.unlock(), true, `${label}: the graph still builds`);
+    assert.equal(audio.stats().state, 'running', `${label}: 'running', not 'failed'`);
+    assert.equal(audio.stats().failures, 0, `${label}: nothing threw on the way`);
+
+    // The master gain must still have a path to the destination, whichever stages dropped out.
+    const gains = ctx.of('gain');
+    assert.ok(gains.length > 0, `${label}: a mixer was built`);
+    assert.ok(
+      gains.some((g) => ctx.reaches(g, ctx.destination)),
+      `${label}: nothing in the mixer reaches the destination`,
+    );
+
+    // And it must still make a sound, not just exist.
+    const before = ctx.nodes.length;
+    audio.handle([{ type: 'pickup', kind: 'gem', x: 1, y: 1, value: 1 }], makeState());
+    assert.ok(ctx.nodes.length > before && audio.stats().voices > 0, `${label}: a cue is still audible`);
+    assert.equal(audio.stats().failures, 0, `${label}: the cue did not throw either`);
+  }
+});
+
+test('the compressor is present on a normal context (the case above is not vacuous)', () => {
+  // The control for the loop above: if `omit` ever stopped removing anything, every case there
+  // would pass by testing the ordinary graph. This asserts the ordinary graph is different.
+  const { ctx } = makeAudio();
+  const plain = makeAudio();
+  plain.audio.unlock();
+  assert.equal(plain.ctx.of('compressor').length, 1, 'the shipped graph has its compressor');
+  const { audio: bare, ctx: bareCtx } = makeAudio({ omit: ['createDynamicsCompressor'] });
+  bare.unlock();
+  assert.equal(bareCtx.of('compressor').length, 0, 'omit really removed it');
+  assert.ok(ctx !== bareCtx);
+});
+
 test('music is ducked by the phase (paused is quieter than the title screen)', () => {
   const { ctx, audio } = makeAudio();
   audio.unlock();
@@ -1082,6 +1236,154 @@ test('every GameEvent type in the contract is audible', () => {
 });
 
 // ══════════════════════════════════════════════════════════════════════════════════════════════
+// The same gate, one level down: PAYLOAD FIELDS
+// ══════════════════════════════════════════════════════════════════════════════════════════════
+//
+// The two gates above enumerate event *types*, and that is exactly how `gameOver.cause` stayed
+// dropped for two review rounds: the router had a `case 'gameOver':`, the cue was audible, every
+// type was covered — and a player eaten by a Gorger was told their torch had gone out, because the
+// arm read `e.newBest` and never read `e.cause`. A type-level gate cannot see a missing field.
+//
+// So this one reads the FIELD list of every member of the `GameEvent` union out of
+// `src/core/types.js` and requires each field to be either referenced in that event's `case` arm in
+// `src/ui/audio/events.js` or named below in `FIELD_WAIVERS` with a reason. The waivers are the
+// point: a field audio legitimately ignores is a decision worth writing down once, and writing the
+// honest ones down is what makes the next dishonest one visible.
+
+/**
+ * Every member of the `GameEvent` union, as `{ type -> field names (excluding `type`) }`, parsed
+ * out of the contract itself.
+ * @returns {Record<string, string[]>}
+ */
+function contractEventFields() {
+  const src = readFileSync(new URL('../core/types.js', import.meta.url), 'utf8');
+  const end = src.indexOf('} GameEvent');
+  assert.ok(end > 0, 'src/core/types.js declares a GameEvent typedef');
+  const start = src.lastIndexOf('@typedef {', end);
+  // Strip the JSDoc comment furniture so a member can wrap across lines.
+  const block = src.slice(start, end).replace(/^\s*\*\s?/gm, ' ');
+  /** @type {Record<string, string[]>} */
+  const out = {};
+  // No member of this union contains a nested object type, so `{…}` is unambiguous here; the
+  // floors below fail loudly if that ever stops being true.
+  for (const m of block.matchAll(/\{type:'([A-Za-z]+)'([^}]*)\}/g)) {
+    const fields = m[2]
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .map((p) => p.slice(0, p.indexOf(':')).trim())
+      .filter(Boolean);
+    out[m[1]] = fields;
+  }
+  // Floors, not pins: they do not need editing when a type or a field is added, and they fail
+  // loudly if the typedef is reformatted out from under the regex (which would otherwise make
+  // every assertion below vacuously true — a gate that has never been red).
+  const total = Object.values(out).reduce((n, f) => n + f.length, 0);
+  assert.ok(Object.keys(out).length >= 10, `parsed the GameEvent union (${Object.keys(out).length} members)`);
+  assert.ok(total >= 30, `parsed the union's payload fields (${total} fields)`);
+  return out;
+}
+
+/**
+ * The body of each `case '<type>':` arm in the router, from the `case` label to the next one.
+ * @returns {Record<string, string>}
+ */
+function routerCaseArms() {
+  const src = readFileSync(new URL('./audio/events.js', import.meta.url), 'utf8');
+  const marks = [...src.matchAll(/^\s+(?:case '([A-Za-z]+)'|default):/gm)];
+  assert.ok(marks.length >= 10, `parsed the router's switch (${marks.length} labels)`);
+  /** @type {Record<string, string>} */
+  const out = {};
+  for (let i = 0; i < marks.length; i++) {
+    const name = marks[i][1];
+    if (!name) continue; // `default:`
+    const from = /** @type {number} */ (marks[i].index);
+    const to = i + 1 < marks.length ? /** @type {number} */ (marks[i + 1].index) : src.length;
+    out[name] = src.slice(from, to);
+  }
+  return out;
+}
+
+/**
+ * Payload fields `src/ui/audio/events.js` deliberately does not read, and why. Every entry is a
+ * design decision, not an oversight — and an entry that stops being true is a bug this gate cannot
+ * catch, so they are kept short and specific.
+ *
+ * `gameOver.cause` was the eleventh, and is NOT here: it decides whether the cue is a torch going
+ * out or a death (`cues.js` `playGameOver`).
+ */
+const FIELD_WAIVERS = {
+  // Score and bonus are the menus' business: the end-of-run screens tally them, and a cue that
+  // scaled with a number the player is about to read would be saying it twice. `newBest` is the
+  // one score-derived fact that IS audible, and it is a boolean.
+  'gameOver.score': 'the tally belongs to the game-over screen, not to a sting',
+  'levelComplete.bonus': 'the fanfare is the same cadence whatever the bonus totals to',
+  'levelComplete.level': 'the ambience is re-keyed by the levelStart that follows, not by this',
+  'pickup.value': 'the gem ladder climbs with the COMBO, not with the gem, by design (§4.6)',
+  // Durations and magnitudes whose cue is deliberately fixed-length.
+  'ember.seconds': 'the rekindle is one gesture; its length is the flame catching, not the refill',
+  'enemyHit.damage': 'the hit cue is keyed to kind and kill, and a 1-damage game has nothing to scale',
+  'playerHit.damage': 'same: hurt is hurt — the HUD shows how much',
+  // Bookkeeping the ear has no use for.
+  'unlock.id': 'one Shrine chime for every purchase; the card on screen names which',
+  'unlock.rank': 'rank II of a boon is the same transaction as rank I',
+  'wallBreak.by': 'sword or pick, the wall comes down the same way; the swing/dig already sounded',
+  'wallBreak.tx': 'the tile index; the cue is positioned from the world x/y in the same event',
+  'wallBreak.ty': 'the tile index; the cue is positioned from the world x/y in the same event',
+  // A refused dig, per ARCHITECTURE.md §4.13: `why` is assigned to the ON-SCREEN NOTICE ("so the
+  // notice can say which"), and a four-way audio split on a refusal was never promised. The deny
+  // is deliberately un-positioned too: it is the player's own tool failing in their own hands.
+  'dig.why': 'ARCHITECTURE.md assigns `why` to the notice; audio plays one refusal (§4.13)',
+  'dig.x': 'the refusal happens at the player, not out in the world',
+  'dig.y': 'the refusal happens at the player, not out in the world',
+  // The one event meant to be heard from far away is positioned and attenuated, but not voiced by
+  // species: the whole point is that you cannot see what is eating what.
+  'predation.kind': 'you are not supposed to know what it caught — distance and bearing only',
+};
+
+test('every payload field of every GameEvent is either voiced or explicitly waived', () => {
+  const fields = contractEventFields();
+  const arms = routerCaseArms();
+  /** @type {string[]} */
+  const unread = [];
+  for (const [type, names] of Object.entries(fields)) {
+    const arm = arms[type];
+    assert.ok(arm, `'${type}' is declared in the contract but has no case arm (see the gate above)`);
+    for (const name of names) {
+      // `e.<field>` is how the router reads a payload; a destructuring arm would read `{ <field> }`.
+      const read = new RegExp(`\\be\\.${name}\\b|\\{[^}]*\\b${name}\\b[^}]*\\}\\s*=\\s*e\\b`).test(arm);
+      if (!read && !Object.prototype.hasOwnProperty.call(FIELD_WAIVERS, `${type}.${name}`)) {
+        unread.push(`${type}.${name}`);
+      }
+    }
+  }
+  assert.deepEqual(
+    unread,
+    [],
+    `carried by the event and silently dropped by the router — voice it, or add it to ` +
+      `FIELD_WAIVERS with a reason: ${unread.join(', ')}`,
+  );
+});
+
+test('no waiver outlives the field it waives', () => {
+  // The other half of the same gate. A waiver for a field that no longer exists (renamed, removed,
+  // or now actually read) is a suppression armed for a field nobody transcribed — exactly the
+  // "allow-list that matches nothing" failure. It must be deleted in the change that made it moot.
+  const fields = contractEventFields();
+  const arms = routerCaseArms();
+  /** @type {string[]} */
+  const stale = [];
+  for (const key of Object.keys(FIELD_WAIVERS)) {
+    const dot = key.indexOf('.');
+    const type = key.slice(0, dot);
+    const name = key.slice(dot + 1);
+    if (!fields[type] || !fields[type].includes(name)) stale.push(`${key} (no such field)`);
+    else if (arms[type] && new RegExp(`\\be\\.${name}\\b`).test(arms[type])) stale.push(`${key} (now read)`);
+  }
+  assert.deepEqual(stale, [], `stale FIELD_WAIVERS entries: ${stale.join(', ')}`);
+});
+
+// ══════════════════════════════════════════════════════════════════════════════════════════════
 // Voice stealing policy
 // ══════════════════════════════════════════════════════════════════════════════════════════════
 
@@ -1275,6 +1577,70 @@ test('a pickup is panned toward where the item actually was', () => {
     0,
     'a centred pickup allocates no panner',
   );
+});
+
+/**
+ * Every frequency the given game-over event sets, split by what set it: oscillators (`tones`) and
+ * biquad filters (`bands`). Enough to tell the snuff from the death without a speaker.
+ * @param {{newBest?:boolean, cause?:string}} over
+ */
+function gameOverSpectrum(over) {
+  const { ctx, audio } = makeAudio();
+  audio.unlock();
+  const mark = ctx.ops.length;
+  audio.handle([{ type: 'gameOver', score: 5000, newBest: false, ...over }], makeState());
+  const ops = ctx.opsSince(mark).filter((o) => o.param === 'frequency' && o.method === 'set');
+  return {
+    tones: ops.filter((o) => o.node.kind === 'osc').map((o) => o.value),
+    bands: ops.filter((o) => o.node.kind === 'filter').map((o) => o.value),
+    nodes: ctx.nodes.length,
+  };
+}
+
+test('being eaten does not sound like your torch going out', () => {
+  // The bug this pins: the router dropped `cause`, so the two endings were byte-identical — and the
+  // shared cue LED with the snuff, a flame being pinched out. A slain player was told the wrong
+  // thing about their own death. (menus.js already branched its heading on this field; audio was
+  // the last consumer that did not.)
+  const torch = gameOverSpectrum({ cause: 'torch' });
+  const slain = gameOverSpectrum({ cause: 'slain' });
+
+  // Both endings keep the same sagging body — this is still the same game ending.
+  for (const [name, s] of [['torch', torch], ['slain', slain]]) {
+    assert.ok(s.tones.some((f) => Math.abs(f - 330) < 1e-6), `${name}: the first sagging tone`);
+    assert.ok(s.tones.some((f) => Math.abs(f - 392) < 1e-6), `${name}: the second sagging tone`);
+    assert.ok(s.tones.some((f) => Math.abs(f - 165) < 1e-6), `${name}: the sinking sine`);
+  }
+
+  // It fires where it must: the torch ending, and only it, snuffs a flame out.
+  assert.ok(torch.bands.some((f) => f >= 5000), `the torch snuff opens broadband (${torch.bands})`);
+  assert.ok(
+    !slain.bands.some((f) => f >= 5000),
+    `a slain player must not hear their torch pinched out (${slain.bands})`,
+  );
+  // And it stays silent where it must: the body only lands when there was a body.
+  assert.ok(slain.tones.some((f) => Math.abs(f - 62) < 1e-6), `the death carries the growl register (${slain.tones})`);
+  assert.ok(!torch.tones.some((f) => Math.abs(f - 62) < 1e-6), 'a dry tank does not drop a body');
+  assert.ok(slain.bands.some((f) => f > 500 && f < 1500), `the wet thud (${slain.bands})`);
+
+  // Small speakers (the invariant in cues.js): 62 Hz is inaudible on a phone, so the death has to
+  // carry an upper partial. 186 Hz is the 3rd of 62 — the same missing-fundamental trick the
+  // heartbeat and the dread beat use.
+  assert.ok(
+    slain.tones.some((f) => Math.abs(f - 186) < 1e-6),
+    `the death's low needs a 3rd harmonic a phone can play (${slain.tones})`,
+  );
+});
+
+test('an unknown end cause falls back to the ending the game shipped with', () => {
+  // Forward compatibility, the same shape as the router's `default:` arm: a cause this build has
+  // never heard of must still sound like the game ending, not like nothing.
+  const missing = gameOverSpectrum({});
+  const future = gameOverSpectrum({ cause: 'devoured-by-the-floor' });
+  for (const [name, s] of [['missing', missing], ['future', future]]) {
+    assert.ok(s.bands.some((f) => f >= 5000), `${name}: falls back to the torch snuff`);
+    assert.ok(s.tones.some((f) => Math.abs(f - 330) < 1e-6), `${name}: still an ending`);
+  }
 });
 
 test('beating your own record sounds different from a bad run', () => {
@@ -2031,4 +2397,69 @@ test('stats().state says WHY audio stopped', () => {
   const gone = createAudio({ contextFactory: () => null, doc: null });
   gone.unlock();
   assert.equal(gone.stats().state, 'absent', 'a platform with no WebAudio is absent, not failed');
+});
+
+// ══════════════════════════════════════════════════════════════════════════════════════════════
+// No dead state in the composition root
+// ══════════════════════════════════════════════════════════════════════════════════════════════
+
+test('no dead locals survive in audio.js or its submodules', async (t) => {
+  // WHY: the 2 760-line split left six closure variables behind in `audio.js` — `comboCount`,
+  // `comboUntil`, `lastStepAt`, `lastWakeAt`, `lastMapAt`, `lastUiSoundAt` — each with a comment
+  // describing behaviour the file no longer implements ("rate limit so a stuck footstep event
+  // storm cannot machine-gun"), while the live copies sat in `cues.js` and `cues-combat.js`. A
+  // reader auditing the footstep rate limit in the composition root found state that is never
+  // read. Nothing could see them, because `src/ui/tsconfig.json` does not set `noUnusedLocals`.
+  //
+  // WHY not simply set the flag in that tsconfig: it is the whole module's config and
+  // `src/ui/font.js` has an unused local of its own (`FACES`). Turning the flag on there would
+  // make `npm run typecheck` go red for a file this builder does not own — a gate that goes red
+  // for someone else's edit is a gate that gets ignored. So the flag is applied here, over the
+  // same config, and only diagnostics in AUDIO files fail; the rest are printed as context.
+  //
+  // The owned list is read off the DISK (`audio.js` plus everything under `src/ui/audio/`), not
+  // transcribed, so a new submodule is covered the day it lands.
+  const ts = loadTypeScriptOrSkip(t);
+  if (ts === null) return;
+
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const configPath = path.join(here, 'tsconfig.json');
+  const read = ts.readConfigFile(configPath, ts.sys.readFile);
+  assert.equal(read.error, undefined, 'src/ui/tsconfig.json is readable');
+  const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, here, undefined, configPath);
+  const program = ts.createProgram(parsed.fileNames, {
+    ...parsed.options,
+    noUnusedLocals: true,
+    noUnusedParameters: true,
+  });
+
+  /** `audio.js` and every shipped file under `audio/`, by absolute path, off the disk. */
+  const owned = new Set([path.resolve(here, 'audio.js')]);
+  for (const entry of readdirSync(path.join(here, 'audio'), { withFileTypes: true })) {
+    if (entry.isFile() && entry.name.endsWith('.js')) owned.add(path.resolve(here, 'audio', entry.name));
+  }
+  // A floor, never a pin: it does not need editing when a submodule is added, and it fails loudly
+  // if the walk ever finds nothing — which would make every assertion below vacuously true.
+  assert.ok(owned.size >= 8, `walked the audio module (${owned.size} files)`);
+  // And the files actually have to be IN the program, or the compiler looked at none of them.
+  const inProgram = [...owned].filter((f) => program.getSourceFile(f) !== undefined);
+  assert.equal(inProgram.length, owned.size, 'every audio file is in the type-check program');
+
+  /** @type {string[]} */
+  const mine = [];
+  /** @type {string[]} */
+  const others = [];
+  for (const d of ts.getPreEmitDiagnostics(program)) {
+    // TS6133 "declared but its value is never read" / TS6196 "declared but never used" are the
+    // only codes this gate is about; everything else is already covered by typecheck.test.mjs.
+    if (d.code !== 6133 && d.code !== 6196 && d.code !== 6138) continue;
+    const message = ts.flattenDiagnosticMessageText(d.messageText, ' ');
+    if (d.file === undefined) continue;
+    const at = d.start === undefined ? { line: 0, character: 0 } : d.file.getLineAndCharacterOfPosition(d.start);
+    const line = `${d.file.fileName.split(/[\\/]src[\\/]/).pop()}(${at.line + 1}): TS${d.code}: ${message}`;
+    if (owned.has(path.resolve(d.file.fileName))) mine.push(line);
+    else others.push(line);
+  }
+  if (others.length > 0) t.diagnostic(`unused locals outside the audio module (not this builder's to fix):\n  ${others.join('\n  ')}`);
+  assert.deepEqual(mine, [], `dead locals in the audio module:\n  ${mine.join('\n  ')}`);
 });
