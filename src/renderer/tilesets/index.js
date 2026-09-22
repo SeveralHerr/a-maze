@@ -23,6 +23,7 @@
 import { createRng } from '../../core/rng.js';
 import { C } from '../palette.js';
 import { createTextures, finish } from '../textures.js';
+import { deriveWallFx } from '../wallfx.js';
 import { TILESET as CISTERN } from './cistern.js';
 import { TILESET as OSSUARY } from './ossuary.js';
 import { TILESET as GROTTO } from './grotto.js';
@@ -107,12 +108,20 @@ export function createTilesetTextures(index, seed, base) {
   const root = createRng((keep.seed >>> 0) ^ 0x7115e7);
   const surfaces = def.paint((name) => root.fork(def.id + ':' + name).u32());
   const wrap = (/** @type {Uint8Array[]} */ list) => list.map((ix) => finish(ix, null, false));
+  const wall = wrap(surfaces.wall);
+  // The Deep wave's walls (§4.13) are derived from THIS set's plain wall: the Keep's cracked wall
+  // in the Glacier would be a patch of somebody else's dungeon. Its own fork, so no painter's
+  // stream moves.
+  const fx = deriveWallFx(wall[0], root.fork(def.id + ':wallfx').u32());
   return {
     ...keep,
     tileset: def.id,
     fog,
     warmth,
-    wall: wrap(surfaces.wall),
+    wall,
+    cracked: fx.cracked,
+    crumbling: fx.crumbling,
+    spiked: fx.spiked,
     floor: wrap(surfaces.floor),
     ceiling: wrap(surfaces.ceiling),
   };

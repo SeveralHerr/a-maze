@@ -41,6 +41,10 @@
 import { createRng, hash2 } from '../core/rng.js';
 import { C, PALETTE, RAMPS } from './palette.js';
 import { box, createMesh, lathe, projectPoint, renderMesh, tube } from './models.js';
+import { paintPickaxe } from './pickaxe.js';
+import { deriveWallFx } from './wallfx.js';
+
+export { PICK_FLOOR_ROW } from './pickaxe.js';
 
 /** Texture edge length in texels. 64 matches the reference's chunk size at 240p internal res. */
 export const SIZE = 64;
@@ -82,7 +86,11 @@ export const BAYER = Float32Array.from(
  * @property {number} seed          the seed it was painted from
  * @property {number} size          `SIZE`
  * @property {Texture[]} wall       4 variants: plain, cracked, mossy, vined
- * @property {Texture[]} floor      3 variants: cobbles A, cobbles B, iron grate
+ * @property {Texture} cracked      `TILE.CRACKED` (§4.13): `wall[0]` with a fracture through it — the seal on a
+ *   secret chamber. ONE `Texture`, not an array: the tile value picks it, not the variant hash
+ * @property {Texture} crumbling    `TILE.CRUMBLING`: the same wall one sword blow later
+ * @property {Texture} spiked       `TILE.SPIKED`: `wall[0]` set with rows of steel cones (all three: `wallfx.js`)
+ * @property {Texture[]} floor     3 variants: cobbles A, cobbles B, iron grate
  * @property {Texture[]} ceiling    2 variants: planks, planks + cross beam
  * @property {Texture[]} torch      `TORCH_VIEWS × TORCH_FRAMES`: the modelled sconce per view across its
  *   wall, 4 flame frames each (`torch[view * TORCH_FRAMES + frame]`), emissive
@@ -91,6 +99,8 @@ export const BAYER = Float32Array.from(
  * @property {Texture[]} oil        1 frame: the modelled flask, a still 3/4 view (`OIL_YAW`) with its shadow
  * @property {Texture[]} sparkle    4 frames, emissive
  * @property {Texture[]} map        1 frame: the hidden map scroll (§4.8), solid, not emissive
+ * @property {Texture[]} pick       1 frame: the pickaxe (§4.13), leaning on the floor with its shadow
+ *   (`pickaxe.js`; `PICK_FLOOR_ROW` rests it on the floor)
  * @property {Texture[]} chalk      {@link CHALK_VARIANTS} wall decals: the word A-MAZE scrawled big and
  *   diagonally in chalk (§4.9). Index 0 = bare wall; drawn over a wall face, never as a sprite
  * @property {string} [tileset]     id of the tileset whose surfaces these are (`tilesets/index.js`)
@@ -1725,6 +1735,9 @@ export function createTextures(seed = 0xa11a2e) {
     finish(paintWall(s('wall3'), { moss: 0.34, vines: 2, cracks: 0.3 }, wallEdge), null, false),
   ];
 
+  // The Deep wave's special walls are DERIVED from the plain wall (§4.13), so they wear its stone.
+  const fx = deriveWallFx(wall[0], s('wallfx'));
+
   const floorEdge = s('floorEdge');
   /** @type {Texture[]} */
   const floor = [
@@ -1778,5 +1791,29 @@ export function createTextures(seed = 0xa11a2e) {
   const chalk = [];
   for (let v = 0; v < CHALK_VARIANTS; v++) chalk.push(finish(paintChalk((chalkSeed + v * 0x9e3779b9) >>> 0), null, false));
 
-  return { seed: usedSeed, size: SIZE, wall, floor, ceiling, torch, portal, gem, oil, sparkle, map, chalk };
+  // The pickaxe (§4.13): one still frame standing on the floor, like the flask. Only New Descent
+  // ever places one, but it belongs to the shared sprite set because tilesets share sprites.
+  /** @type {Texture[]} */
+  // Quantised FLAT: a chunky dither across a haft four texels wide alternated two browns down its
+  // length and the handle read as a twist of rope.
+  const pick = [finishStippled((st) => paintPickaxe(st, (ramp, t) => rampPickFlat(ramp, t)), false)];
+
+  return {
+    seed: usedSeed,
+    size: SIZE,
+    wall,
+    cracked: fx.cracked,
+    crumbling: fx.crumbling,
+    spiked: fx.spiked,
+    floor,
+    ceiling,
+    torch,
+    portal,
+    gem,
+    oil,
+    sparkle,
+    map,
+    pick,
+    chalk,
+  };
 }

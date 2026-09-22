@@ -231,6 +231,51 @@ test('the sword reads as a sword: mostly blade, and it moves through the swing',
   }
 });
 
+// ─── Pinned art ──────────────────────────────────────────────────────────────────────────────
+
+/**
+ * FNV-1a over a frame's indices and its stipple mask.
+ * @param {any} tex
+ */
+function frameHash(tex) {
+  let h = 0x811c9dc5;
+  for (const a of [tex.indices, tex.stipple || []]) {
+    for (let i = 0; i < a.length; i++) {
+      h ^= a[i];
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+  }
+  return h >>> 0;
+}
+
+/**
+ * One hash over a creature's LIVING frames: the whole gait grid plus WIND, STRIKE and STAGGER.
+ * The two death frames are excluded on purpose — the Deep wave (§4.13) repaints them so a corpse
+ * that now lies there for a whole floor reads as a body, and that is an art change, not a refactor.
+ * @param {any[]} frames
+ */
+function livingHash(frames) {
+  let all = 0x811c9dc5;
+  const n = ENEMY_VIEWS * ENEMY_FRAMES + 3;
+  for (let i = 0; i < n; i++) all = Math.imul(all ^ frameHash(frames[i]), 0x01000193) >>> 0;
+  return all >>> 0;
+}
+
+test('the crawler, the wraith and the sword are byte-identical to the art pinned before the kind tables', () => {
+  // Pinned BEFORE `paintCreature` was refactored from `crawler ? a : b` into kind-keyed descriptor
+  // tables (§4.13), so the refactor is provably a refactor. Repainting either creature on purpose
+  // means re-pinning these on purpose.
+  assert.equal(frameHash(SET.crawler[enemyFrameIndex(0, -1, 0)]).toString(16), 'e22f1ca6', 'crawler, front');
+  assert.equal(frameHash(SET.crawler[enemyFrameIndex(1, -1, 2)]).toString(16), '2b731c09', 'crawler, diagonal');
+  assert.equal(frameHash(SET.wraith[enemyFrameIndex(0, -1, 0)]).toString(16), '9aa12a41', 'wraith, front');
+  assert.equal(frameHash(SET.wraith[enemyFrameIndex(1, -1, 2)]).toString(16), '751aa4b1', 'wraith, diagonal');
+  assert.equal(livingHash(SET.crawler).toString(16), '2950129c', 'crawler, every living frame');
+  assert.equal(livingHash(SET.wraith).toString(16), 'fbdb87b1', 'wraith, every living frame');
+  let sw = 0x811c9dc5;
+  for (const t of SET.sword) sw = Math.imul(sw ^ frameHash(t), 0x01000193) >>> 0;
+  assert.equal((sw >>> 0).toString(16), 'b05fe796', 'sword, every pose');
+});
+
 // ─── Determinism ─────────────────────────────────────────────────────────────────────────────
 
 test('the same seed paints byte-identical art', () => {

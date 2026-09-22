@@ -601,6 +601,16 @@ const MAP_LIGHT_GAIN = 1;
  */
 const TILE_FLOOR = TILE.FLOOR;
 
+/** The ordinary wall: the one tile value whose texture is picked by the variant hash alone. */
+const TILE_WALL = TILE.WALL;
+
+/**
+ * Size − 1 of the per-set "tile value → derived wall" table (§4.13). Eight slots cover every id in
+ * `TILE` with room to grow, and masking the lookup means a garbage tile byte reads a null slot —
+ * and so an ordinary wall — instead of indexing off the table.
+ */
+const WALL_FX_MASK = 7;
+
 /** 16.16 fixed point: one whole unit. */
 const FX_ONE = 65536;
 
@@ -994,6 +1004,13 @@ export function createRaycaster(canvas, options) {
    */
   const ceilAcross = [new Uint8Array(TEX * TEX), new Uint8Array(TEX * TEX)];
   transposeCeilings(textures);
+  /**
+   * Tile value → index buffer of that tile's derived wall (§4.13), or null for "an ordinary wall".
+   * Refilled by {@link syncWallFx} whenever the set changes; read once per wall column.
+   * @type {Array<Uint8Array|null>}
+   */
+  const wallFxIdx = new Array(WALL_FX_MASK + 1).fill(null);
+  syncWallFx(textures);
 
   // ── Shade tables (built once; independent of resolution) ──
   const colormap = new Uint32Array(WARM_STEPS * LEVELS * CM_STRIDE);
@@ -2093,7 +2110,13 @@ export function createRaycaster(canvas, options) {
       // as rows are tied to height. A per-tile u offset and a per-tile mirror used to add variety
       // here, but each one cut a block in half at the seam and left a hard line down the wall.
       const hv = hash2(mapX, mapY, variantSeed);
-      const tIdx = wallTex[WALL_VARIANT[hv & 15]].indices;
+      // The Deep wave's walls (§4.13) are picked off the TILE VALUE, not the hash: a cracked seal,
+      // the same seal one blow later, a spiked wall. One compare per wall column — an ordinary
+      // `TILE.WALL` takes exactly the path it always did, and a set with no derived walls (the
+      // tests' blank art) falls back to it too.
+      const tileV = tiles[mapY * mw + mapX];
+      let tIdx = tileV === TILE_WALL ? null : wallFxIdx[tileV & WALL_FX_MASK];
+      if (tIdx === null) tIdx = wallTex[WALL_VARIANT[hv & 15]].indices;
       // No per-tile VERTICAL offset either. One used to slide each tile by whole 8-texel
       // steps to break up bright bevel "rails" along the course joints, but it made the joints jump
       // height at every tile seam, so each metre of wall read as a separate slab. Every variant now
@@ -3393,6 +3416,7 @@ export function createRaycaster(canvas, options) {
     textures = set;
     variantSeed = (set.seed | 0) ^ 0x5eed;
     transposeCeilings(set);
+    syncWallFx(set);
     // A tileset with its own fog rebuilds the shade table (~a few ms, once per floor, never per frame).
     const fog = typeof set.fog === 'number' ? set.fog : C.fog;
     const warmth = typeof set.warmth === 'number' ? set.warmth : 1;
@@ -3402,6 +3426,21 @@ export function createRaycaster(canvas, options) {
       buildColormap(colormap, fog, warmth);
       fogPacked = colormap[fog];
     }
+  }
+
+  /**
+   * Point the tile-value table at this set's derived walls (§4.13). A set without them — a test's
+   * blank art, an older cached set — leaves the slot null, and the wall pass draws an ordinary wall.
+   * @param {TextureSet} set
+   * @returns {void}
+   */
+  function syncWallFx(set) {
+    wallFxIdx.fill(null);
+    /** @param {any} tex @returns {Uint8Array|null} */
+    const indicesOf = (tex) => (tex && tex.indices instanceof Uint8Array && tex.indices.length >= TEX * TEX ? tex.indices : null);
+    wallFxIdx[TILE.CRACKED & WALL_FX_MASK] = indicesOf(set.cracked);
+    wallFxIdx[TILE.SPIKED & WALL_FX_MASK] = indicesOf(set.spiked);
+    wallFxIdx[TILE.CRUMBLING & WALL_FX_MASK] = indicesOf(set.crumbling);
   }
 
   /**

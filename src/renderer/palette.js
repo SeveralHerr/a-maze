@@ -211,7 +211,7 @@ const SHARED_ENTRIES = [
   // frame or it reads as a grey stick held in front of the camera.
   ['steelPale', 0xcdd6e0],
   ['steelGlint', 0xf2f6fb],
-  // Eyes, and the ONLY two glow colours outside a tileset block. `PALETTE_GLOW` stops the colormap
+  // Eyes, and two of the three glow colours outside a tileset block (`eyePale` is the Deep wave's). `PALETTE_GLOW` stops the colormap
   // shading them below `GLOW_MIN_LIGHT`, so a creature's eyes stay lit at the edge of the torch
   // while the body around them goes to fog — which is what lets a thing resolve out of the dark
   // eyes-first instead of arriving fully painted (§4.11). They are their own entries rather than
@@ -223,6 +223,20 @@ const SHARED_ENTRIES = [
   ['gauntDark', 0x2a2f3a],
   ['gauntMid', 0x454c5a],
   ['gauntLight', 0x6b7486],
+
+  // ── The Deep wave (§4.13). Appended, so no shared index moves. FOUR entries, and that is a
+  // budget, not a style: the palette stood at 251 of the 256 the colormap can index, so the two new
+  // creatures are built almost entirely out of ramps that already existed. ────────────────────
+  // The Gorger's hide: a bruise. Three steps of it; the ramp's darkest step is the portal's
+  // `arcDeep` and its wet highlight is the wraith's `shroudLight` (see `RAMPS.hide`). Purple-brown
+  // is the one temperature nothing else in the dungeon wears: the crawler is warm, the wraith and
+  // most of the stone are cold, and the Pilferer is `moss` green.
+  ['hideDark', 0x33203a],
+  ['hideMid', 0x553452],
+  ['hideLight', 0x7c4f69],
+  // The Pilferer's lamp-like eyes, and the white-hot heart of the torch it runs off with: a third
+  // glow colour, pale yellow, so its eyes are neither the crawler's ember nor the wraith's ice.
+  ['eyePale', 0xfff0a0, true],
 ];
 
 /**
@@ -319,7 +333,7 @@ export function ramp(...names) {
  * `chitin`, `shroud`, `steel` and `gauntlet` are New Descent's; they were in the object below but
  * not in this annotation, which is exactly the drift a type gate exists to catch (see
  * `typecheck.test.mjs`, added with it).
- * @type {Readonly<Record<'stone'|'moss'|'cobble'|'wood'|'iron'|'fire'|'arcane'|'gem'|'oil'|'gold'|'map'|'seal'|'chalk'|'chitin'|'shroud'|'steel'|'gauntlet', Uint8Array>>}
+ * @type {Readonly<Record<'stone'|'moss'|'cobble'|'wood'|'iron'|'fire'|'arcane'|'gem'|'oil'|'gold'|'map'|'seal'|'chalk'|'chitin'|'shroud'|'steel'|'gauntlet'|'hide', Uint8Array>>}
  */
 export const RAMPS = Object.freeze({
   stone: ramp(
@@ -368,6 +382,10 @@ export const RAMPS = Object.freeze({
   shroud: ramp('shroudShadow', 'shroudDark', 'shroudMid', 'shroudLight', 'shroudPale'),
   steel: ramp('ironShadow', 'ironDark', 'ironBase', 'ironLight', 'ironHilite', 'steelPale', 'steelGlint'),
   gauntlet: ramp('gauntShadow', 'gauntDark', 'gauntMid', 'gauntLight'),
+  // The Deep wave (§4.13): the Gorger's bruised hide. Its two ends are borrowed — the portal's
+  // deepest violet underneath, the wraith's cold grey as the wet sheen on top — because the palette
+  // had five slots left and a highlight on wet skin is the colour of the light, not of the skin.
+  hide: ramp('arcDeep', 'hideDark', 'hideMid', 'hideLight', 'shroudLight'),
 });
 
 /** Every packed colour, for O(1) "is this on-palette?" checks in tests. */
