@@ -2184,6 +2184,24 @@ test('combat: a dig puts the PICKAXE on the card, not the sword (§4.13)', () =>
   for (let i = 0; i < sword.frame.length; i++) if (sword.frame[i] !== pick.frame[i]) differ++;
   assert.ok(differ > pick.pixels * 0.5, `the dig frame is ${differ} pixels from the sword frame: it is the same tool`);
 
+  // The stroke CROSSES the view. The wall a dig breaks is dead ahead, at the middle of the screen,
+  // and with the card parked where it rests the head came down at 82% of the screen's width while
+  // the hole opened at 50% — the tool and its effect in two different places. Measured as how far
+  // left the blow's pixels reach against the raised pose's.
+  const reachLeft = (/** @type {any} */ weapon) => {
+    /** @type {any} */ (view).weapon = weapon;
+    rc.render(view);
+    const buf = read();
+    const { w, h } = rc.internalSize;
+    for (let x = 0; x < w; x++) {
+      for (let y = 0; y < h; y++) if (buf[y * w + x] !== bare[y * w + x]) return x / w;
+    }
+    return 1;
+  };
+  const raised = reachLeft({ st: 2, frame: 0, phase: 0.06, kick: 0.1, sweep: 0.16, sweepBack: 0.16, tool: 'pick' });
+  const blow = reachLeft({ st: 2, frame: 4, phase: 0.56, kick: 1, sweep: 0.78, sweepBack: 0.78, tool: 'pick' });
+  assert.ok(blow < raised - 0.12, `the blow reaches to ${(blow * 100) | 0}% of the width and the raised pose to ${(raised * 100) | 0}%: the stroke does not cross the view`);
+
   // …and an unknown tool falls back to the sword rather than drawing nothing: a weapon view from an
   // older save or a misspelled string must not leave the player's hands empty.
   const odd = shoot({ st: 2, frame: 6, phase: 0.5, kick: 1, sweep: 0, sweepBack: 0, tool: 'trebuchet' });

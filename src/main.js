@@ -1444,8 +1444,13 @@ function boot() {
       // The card drives forward into the blow and settles back out of it: the same signed kick the
       // sword uses, so the two tools share one language of recoil.
       weaponState.kick = done < 0.55 ? done / 0.55 : (1 - done) / 0.45;
-      weaponState.sweep = 0;
-      weaponState.sweepBack = 0;
+      // …and the card slides ACROSS the view and back, peaking on the blow. The wall a dig breaks
+      // is dead ahead, at the middle of the screen; with the card parked where it rests, the head
+      // came down at 82% of the screen's width and the hole opened at 50%, so the tool and its
+      // effect were in two different places. Out and back, because a pick is swung and recovered,
+      // not carried through like a cut.
+      weaponState.sweep = Math.sin(Math.PI * done) * 0.8;
+      weaponState.sweepBack = weaponState.sweep;
     }
     return weaponState;
   }

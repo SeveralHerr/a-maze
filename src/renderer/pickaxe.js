@@ -212,12 +212,12 @@ function pickPose(i) {
     // The yaws stay SHALLOW (0.3 at most). A pick is read by its two arms, and past about 0.4 the
     // far one foreshortens into the near one and the head becomes a hammer.
     [-0.55, 47, 26, 0.3], // 0 raised, head high and out to the right
-    [-0.30, 44, 23, 0.26], // 1 cocked: the last of the lift
-    [0.05, 38, 23, 0.2], // 2 breaking forward
-    [0.40, 32, 28, 0.15], // 3 driving down
-    [0.70, 27, 35, 0.1], // 4 the blow, head across the middle of the view
-    [0.50, 29, 33, 0.15], // 5 the rebound off the stone
-    [0.20, 35, 29, 0.2], // 6 recovering
+    [-0.30, 44, 22, 0.26], // 1 cocked: the last of the lift
+    [0.05, 36, 22, 0.2], // 2 breaking forward
+    [0.40, 27, 28, 0.15], // 3 driving down
+    [0.70, 19, 36, 0.1], // 4 the blow, head across the middle of the view
+    [0.50, 23, 34, 0.15], // 5 the rebound off the stone
+    [0.20, 32, 29, 0.2], // 6 recovering
     [-0.30, 43, 25, 0.26], // 7 back toward rest
   ];
   const q = poses[i < 0 ? 0 : i >= poses.length ? poses.length - 1 : i];

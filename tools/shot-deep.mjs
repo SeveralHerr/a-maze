@@ -88,11 +88,35 @@ function installStage() {
       }
       return best;
     },
-    /** Stand at tile (x,y) + `back` tiles along −d, looking along d. */
+    /**
+     * Stand at (x, y) looking along `angle` — backing off down the sight line if that spot would
+     * COLLECT something.
+     *
+     * A camera position is a place in the world, and the world does things to whoever stands there.
+     * `WORLD.PICKUP_RADIUS` is 0.75, and a camera parked inside it picks the item up: the HUD then
+     * pops a cyan "+300" (or a "+0:05") across the middle of the world band, which is exactly where
+     * the subject of every one of these shots is. It happened to the pickaxe shot and then, in the
+     * same afternoon, to the dig shot — two shots each solving it for themselves is how it comes
+     * back a third time, so the rule lives here. Backing off along the sight line keeps the subject
+     * where it was, only further away.
+     */
     place(x, y, angle) {
       const p = S.st().player;
-      p.x = p.px = x;
-      p.y = p.py = y;
+      const items = S.st().levelData.items;
+      const dirtyAt = (/** @type {number} */ cx, /** @type {number} */ cy) =>
+        items.some((i) => !i.taken && Math.hypot(i.x - cx, i.y - cy) < 0.85);
+      let px = x;
+      let py = y;
+      const { tiles, width } = S.st().levelData.maze;
+      for (let back = 0.25; back <= 1.5 && dirtyAt(px, py); back += 0.25) {
+        const nx = x - Math.cos(angle) * back;
+        const ny = y - Math.sin(angle) * back;
+        if (tiles[Math.floor(ny) * width + Math.floor(nx)] !== 0) break; // no room: take the hit
+        px = nx;
+        py = ny;
+      }
+      p.x = p.px = px;
+      p.y = p.py = py;
       p.angle = p.pangle = angle;
       p.vx = p.vy = 0;
       p.shake = 0;
