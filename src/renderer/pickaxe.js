@@ -45,20 +45,48 @@ const PICK_MATS = [
   // that can give.
   { ramp: RAMPS.wood, albedo: 1.35, spec: 0.12, shine: 12, ambient: 0.78 },
   // 1 head: forged steel with a hard narrow highlight, so the arms read as metal and not as bone.
-  // BRIGHT: at 0.62 the head came out the colour of the iron grate and the whole tool read as a
-  // dark scythe. It is the steel that has to catch the eye across a chamber.
-  { ramp: RAMPS.steel, albedo: 1.15, spec: 1.3, shine: 36, ambient: 0.66 },
+  //
+  // At 0.62 albedo the head came out the colour of the iron grate and the tool read as a dark
+  // scythe; at 1.15 with an ambient FLOOR of 0.66 it read as a white one. An ambient that high is
+  // the whole head sitting near the top of the ramp before the light has said anything, and the
+  // measurement showed exactly that: 87% of the pick's steel was either the outline (40%) or the
+  // ramp's top two steps (47%), with 14% left for everything between. A silhouette with a bright
+  // edge is a shape, not a material — the sword over the same texels runs 37/26/14/8/8/4/3 across
+  // the whole ramp. Dropped until the LIGHT draws the head instead of the ambient, which also puts
+  // the mining tool back under the blade in brightness where it belongs (it averaged 92-97 against
+  // the sword's 68-75). The floor pickup's own brightness is guarded separately, by
+  // `textures.test.mjs` — that is the gate that made this bright in the first place and it still
+  // holds.
+  { ramp: RAMPS.steel, albedo: 0.9, spec: 1.3, shine: 36, ambient: 0.26 },
   // 2 the eye of the head (the collar the haft passes through) and the grip binding: darker, so
   // the joint between wood and steel is a visible line.
   { ramp: RAMPS.steel, albedo: 0.34, spec: 0.4, shine: 20, ambient: 0.3 },
-  // 3 the two points: pinned bright — they are the part that says "sharp".
-  { ramp: RAMPS.steel, albedo: 1.15, spec: 1.6, shine: 50, ambient: 0.5 },
+  // 3 the two points: still the brightest thing on the tool — they are the part that says "sharp" —
+  // but a point, not a coat of paint. Its ambient is the head's plus a step, so the points read
+  // against the arms rather than merging with them into one white crescent.
+  { ramp: RAMPS.steel, albedo: 1.08, spec: 1.6, shine: 50, ambient: 0.36 },
   // 4 gauntlet and 5 knuckles: only the first-person swing uses these, and they are the SAME two
   // materials the sword's hand is drawn with — the player has one pair of hands, and two tools whose
   // gauntlets were tuned separately would be two different hands.
   { ramp: RAMPS.gauntlet, albedo: 0.86, spec: 0.5, shine: 22, ambient: 0.34 },
   { ramp: RAMPS.gauntlet, albedo: 1.05, spec: 0.7, shine: 26, ambient: 0.4 },
 ];
+
+/**
+ * The same tool, lit for the FLOOR.
+ *
+ * A pickup lying in a dark chamber and a pickaxe held up in front of a torch are two different
+ * jobs, and one material list cannot do both: the pickup has to be legible across a room at 240p
+ * (`textures.test.mjs` holds it above mean luma 60, because it once shipped at 43 and was the
+ * darkest thing on the floor), while the held tool must not out-shine the sword the player fights
+ * with. Sharing the list meant every step that made the icon readable made the head in the hand a
+ * whiter crescent, and the two gates simply traded. Only the steel differs — the haft, the binding
+ * and both gauntlet materials are shared, because the player has one pair of hands and one pick.
+ * @type {import('./models.js').Material[]}
+ */
+const PICK_ITEM_MATS = PICK_MATS.map((m, i) =>
+  i === 1 ? { ...m, albedo: 1.1, ambient: 0.48 } : i === 3 ? { ...m, albedo: 1.2, ambient: 0.54 } : m,
+);
 
 /**
  * The pickaxe, built upright with the foot of its haft at the model origin, then leaned.
@@ -120,7 +148,7 @@ export function paintPickaxe(stipple, pick) {
   const buf = new Uint8Array(64 * 64);
   renderMesh(
     pickaxeMesh(),
-    PICK_MATS,
+    PICK_ITEM_MATS,
     {
       yaw: PICK_YAW,
       // Seen from a little above, like the flask: the eye is half a tile up and this is on the floor.

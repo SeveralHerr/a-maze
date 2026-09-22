@@ -429,3 +429,71 @@ test('painting the set is affordable on a loading screen', () => {
   // not a slow machine.
   assert.ok(ms < 600, `painting took ${ms.toFixed(0)} ms`);
 });
+
+/**
+ * ## The tool in your hand is not the brightest thing in the dungeon
+ *
+ * The pickaxe was once the darkest pickup in the game and was brightened for it — correctly. The
+ * correction went past the mark and out the other side: measured on the first-person cards, the
+ * pick averaged luma 92-97 against the sword's 68-75 and carried 75-83 texels above 200 against
+ * the sword's 38-57, so the mining tool out-shone the blade the player fights with.
+ *
+ * The cause is the same as the reading. 87% of the pick's steel is either the outline (ironShadow,
+ * 40%) or the ramp's top two steps (steelGlint 34%, steelPale 13%), with 14% left for everything
+ * between — a flat white silhouette with a dark edge, which is why the head reads as bone rather
+ * than as forged iron. The sword over the same texels runs 37/26/14/8/8/4/3 across the whole ramp.
+ *
+ * Both halves are gated, because either alone is satisfiable the wrong way: dimming the head
+ * without shaping it just makes a flat grey crescent, and shaping it without dimming it leaves the
+ * pick the brightest thing the player holds.
+ */
+test('the pickaxe is forged iron, not a white crescent, and the sword still outshines it', () => {
+  const lum = (/** @type {number} */ v) => PALETTE_RGB[v * 3] * 0.299 + PALETTE_RGB[v * 3 + 1] * 0.587 + PALETTE_RGB[v * 3 + 2] * 0.114;
+  const steel = new Set([...RAMPS.steel]);
+  // Derived from the ramp: its top two steps, and the steps between the outline and those.
+  const ramp = [...RAMPS.steel];
+  assert.ok(ramp.length >= 6, `the steel ramp is only ${ramp.length} long`);
+  const top = new Set(ramp.slice(-2));
+  const mid = new Set(ramp.slice(1, -2));
+  assert.ok(mid.size >= 3, `only ${mid.size} mid steps to shape a head with`);
+  const shape = (/** @type {any} */ tex) => {
+    let n = 0;
+    let l = 0;
+    let hot = 0;
+    let sn = 0;
+    let st = 0;
+    let sm = 0;
+    for (const v of tex.indices) {
+      if (!v) continue;
+      n++;
+      l += lum(v);
+      if (lum(v) > 200) hot++;
+      if (!steel.has(v)) continue;
+      sn++;
+      if (top.has(v)) st++;
+      else if (mid.has(v)) sm++;
+    }
+    return { mean: l / n, hot, topShare: st / sn, midShare: sm / sn };
+  };
+  const sword = SET.sword.map(shape);
+  const swordMean = sword.reduce((a, c) => a + c.mean, 0) / sword.length;
+  const swordHot = Math.max(...sword.map((c) => c.hot));
+  assert.ok(SET.pick && SET.pick.length > 0, 'the pick has first-person frames');
+  for (let i = 0; i < SET.pick.length; i++) {
+    const p = shape(SET.pick[i]);
+    // Counted at the TOP of the range, not averaged over the card. "The brightest thing the player
+    // holds" is a claim about near-white texels, and a mean over the whole card is mostly the ash
+    // HAFT — which is pale on purpose, and is half the reason the pickup stopped being the darkest
+    // thing on the floor. A mean-luma assertion here reads as a claim about the steel and measures
+    // the wood; it could only be satisfied by darkening the handle, which is the one part of the
+    // tool that had nothing wrong with it. The pick carried 75-83 texels above luma 200 against the
+    // sword's 38-57 and now carries 47.
+    assert.ok(p.hot <= swordHot, `pick pose ${i} carries ${p.hot} texels above luma 200 against the sword's ${swordHot}: the mining tool outshines the blade`);
+    // Shaped, not pinned at the top of the ramp.
+    // 30%: the head shipped at 47% and the sword sits at 18%, so this separates a white silhouette
+    // from a shaped one without insisting a fresh tool be as dull as a used blade (the pick runs
+    // 25-27%).
+    assert.ok(p.topShare <= 0.3, `${(p.topShare * 100) | 0}% of pick pose ${i}'s steel is the ramp's top two steps: it is a white silhouette`);
+    assert.ok(p.midShare >= 0.3, `only ${(p.midShare * 100) | 0}% of pick pose ${i}'s steel is between the outline and the glint: the head has no middle`);
+  }
+});
