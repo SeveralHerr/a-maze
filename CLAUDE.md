@@ -232,6 +232,34 @@ you think. Three ways this has actually gone wrong here:
   the top of the world band, a footer louder than the menu it sits under, and an assertion that had
   hard-coded `m.w === 234 ? 195` — a transcribed surface width that only ever described the
   390-wide phone. Widening the matrix is cheaper than any of the three bugs.
+- **A defect proven ABSENT by a throwaway probe has nothing holding it down.** "The banner
+  overprints LIFE" was the last of four findings, and it was already fixed — a twelve-line probe
+  said `clean` at all fourteen viewport/mode combinations. Deleting it there would have closed the
+  issue correctly and learned nothing, because a currently-failing defect has a red gate somewhere
+  while a currently-passing one, proven by hand, has none. Promoted to a kept gate it cost minutes;
+  promoted with its inputs **derived** (the sixteen notice strings read out of `deep-fx.js`,
+  `main.js` and `hud.js` instead of the one string the probe happened to use) it went red on the
+  first run and found a live defect: `notice()` hangs its plaque 10 px off a 390×844 phone for a
+  44-character string, because the "does this fit a phone" rule sits at one call site in `trackOil`
+  instead of inside `notice()`, and eleven other callers have no guard. Before deleting a probe,
+  ask what it would take to keep it. Skill: `keep-the-probe`.
+- **A handed-down change request is answered with a measurement, not a verdict.** Its premise, its
+  feasibility and its specific ask fail independently, and the expensive mistake is turning down a
+  request whose premise was right — the reply reads as settled and nobody re-derives it. The
+  portrait-band request was premise TRUE (169 CSS px dead at 390×844, confirmed on the picture),
+  feasible TRUE *and the requester did not know it* (`raycaster.js` already grows rows to `MAX_H`
+  400; `main.js` just hard-codes `cssW * 0.75`), and ask BROKEN on the one screen the builder could
+  not see — the cap it names is the thumb deck, the deck is hidden outside play, and the portrait
+  title needs 288 CSS px under the band where growing to the floor leaves 148. "That needs a
+  contract change" would have taken one minute and produced none of those three facts. Record
+  request / verdict / measured / whyDeferred / acceptanceCriteria where the next person looks, not
+  only in the commit message. Skill: `defer-with-the-measurement`.
+- **A picture set with no entry for a size has not reviewed that size.** `tools/shot-ui.mjs`
+  reported "0 overlapping control pair(s)" every run while the full map's legend sat 8 px *inside*
+  the MAP and PAUSE buttons at 320×480 — the set had no 320-wide viewport, and it had never once
+  photographed the title screen either. The arithmetic gate and the picture set are two halves of
+  one promise: when a test matrix gains a size or a screen, the shot set gains it in the same
+  change, or the next defect there is invisible to both.
 - **A runner that cannot see a test is a gate that does not read the thing it guards.** `npm test`
   descended exactly one directory, so a test written beside `src/deep-fx.js` — integrator code,
   which lives at the root of `src/` — was invisible to it and to CI. The file was there, it passed
