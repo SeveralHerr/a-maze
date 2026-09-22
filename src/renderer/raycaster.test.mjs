@@ -2105,19 +2105,40 @@ test('combat: the hand is in frame, and the smear follows the card across the cu
   //    it. The difference is how far LEFT of the blade the streak's pixels reach, and getting it
   //    wrong is what made the smear read as a white cloud beside the sword rather than as something
   //    coming off its point.
-  const reach = (/** @type {number} */ sweepBack) => {
+  //    Measured as the difference BETWEEN the two renders, not as each one's rightmost changed
+  //    pixel. The rightmost pixel is the sword's own — the blade and the wrist reach the card's
+  //    right edge on the follow-through — so once the poses stopped being foreshortened the two
+  //    renders reported the same 402 and the assertion went red on a change that had nothing to do
+  //    with the trail. Everything the two renders disagree about is trail, and nothing else is.
+  const painted = (/** @type {number} */ sweepBack) => {
     /** @type {any} */ (view).weapon = { st: 2, frame: 8, phase: 0.9, kick: 1, sweep: 0.94, sweepBack };
     rc.render(view);
     const buf = read();
-    let max = 0;
+    const set = new Set();
     for (let y = 0; y < h; y++) {
-      for (let x = w - 1; x > max; x--) if (buf[y * w + x] !== bare[y * w + x]) max = x;
+      for (let x = 0; x < w; x++) if (buf[y * w + x] !== bare[y * w + x]) set.add(y * w + x);
     }
-    return max;
+    return set;
   };
-  const still = reach(0.94); // told the card has always been here
-  const moved = reach(0); // …and the truth: it began the cut a third of a card-width to the RIGHT
-  assert.ok(moved > still + 4, `the cut reaches to x ${moved} with the card's travel and ${still} without: the trail does not follow it`);
+  const still = painted(0.94); // told the card has always been here
+  const moved = painted(0); // …and the truth: it began the cut a third of a card-width to the RIGHT
+  const meanX = (/** @type {Set<number>} */ a, /** @type {Set<number>} */ b) => {
+    let sum = 0;
+    let n = 0;
+    for (const i of a) {
+      if (b.has(i)) continue;
+      sum += i % w;
+      n++;
+    }
+    return { x: n === 0 ? -1 : sum / n, n };
+  };
+  const onlyMoved = meanX(moved, still);
+  const onlyStill = meanX(still, moved);
+  assert.ok(onlyMoved.n > 40 && onlyStill.n > 40, `the two renders differ by only ${onlyMoved.n}/${onlyStill.n} pixels: the card's travel changes nothing`);
+  assert.ok(
+    onlyMoved.x > onlyStill.x + 4,
+    `undoing the card's travel puts the trail at x ${onlyMoved.x.toFixed(0)} and leaving it puts it at ${onlyStill.x.toFixed(0)}: the trail does not follow the card`,
+  );
   rc.dispose();
 });
 

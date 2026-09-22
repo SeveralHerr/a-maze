@@ -26,7 +26,8 @@ import {
   createCombatTextures,
   enemyFrameIndex,
 } from './enemies.js';
-import { PALETTE_SIZE } from './palette.js';
+import { PALETTE_RGB, PALETTE_SIZE, RAMPS } from './palette.js';
+import { modelSwordTip } from './sword.js';
 import { SIZE } from './textures.js';
 
 /** Painted once: it is ~100 ms, and every test below reads the same set. */
@@ -262,6 +263,90 @@ test('the sword reads as a sword: mostly blade, and it moves through the swing',
     assert.ok(t.x >= 0 && t.x < 64 && t.y >= 0 && t.y < 64, `pose ${i}'s tip is off the card at (${t.x}, ${t.y})`);
     assert.notEqual(SET.sword[i].indices[(t.y << 6) | t.x], 0, `pose ${i}'s tip is on a texel the art did not draw`);
   }
+  // …and the art has to have DRAWN that point. The assertion above is vacuous on its own: a tip
+  // measured off the frame is on a drawn texel by construction, whatever the pose intended. What it
+  // cannot see is the blade the CARD clipped — and four of the fourteen poses were clipped, three
+  // of them the heart of the swing. The model puts the point of 7, 8 and 9 (connect, follow-through
+  // and first recover) at x −5.9, −11.9 and −6.9 on a 64-texel card; the art ended at x 8, 4 and 7,
+  // so between 9 and 16 texels of blade — about 126 screen pixels at the card's shipped scale —
+  // simply were not there on the frames the player is actually reading. Travel across the view is
+  // the CARD's job (`WEAPON_SWEEP` slides it), not the pose's: a 54-texel blade on a 64-texel card
+  // has five texels of room to move and no more.
+  for (let i = 0; i < SWORD_FRAMES; i++) {
+    const want = modelSwordTip(i);
+    const got = SET.tips[i];
+    assert.ok(
+      want.x >= 2 && want.x <= SIZE - 3 && want.y >= 2 && want.y <= SIZE - 3,
+      `pose ${i} puts its point at (${want.x.toFixed(1)}, ${want.y.toFixed(1)}): the card clips the blade there`,
+    );
+    assert.ok(
+      Math.hypot(want.x - got.x, want.y - got.y) <= 3,
+      `pose ${i} was drawn ending at (${got.x}, ${got.y}) but the pose asks for (${want.x.toFixed(1)}, ${want.y.toFixed(1)})`,
+    );
+  }
+
+  // The cut must be the BRIGHTEST part of the swing, not the dimmest. A blade turning through a
+  // torch's light flashes as it comes round; this one went dark exactly when it was moving fastest
+  // — mean luma 60/63/63/64 over the four cut frames against 69/68/71/75 winding up and 68 at rest,
+  // and the share of texels from the bright half of the steel ramp fell from 15% at the wind peak
+  // to 6% at the frame it crosses the view. The frames the player has least time to read were the
+  // hardest to see.
+  const lum = (/** @type {number} */ v) => PALETTE_RGB[v * 3] * 0.3 + PALETTE_RGB[v * 3 + 1] * 0.59 + PALETTE_RGB[v * 3 + 2] * 0.11;
+  const brightSteel = new Set([...RAMPS.steel].slice(Math.ceil(RAMPS.steel.length / 2)));
+  const litness = (/** @type {number} */ i) => {
+    const ix = SET.sword[i].indices;
+    let n = 0;
+    let l = 0;
+    let b = 0;
+    for (const v of ix) {
+      if (!v) continue;
+      n++;
+      l += lum(v);
+      if (brightSteel.has(v)) b++;
+    }
+    return { mean: l / n, bright: b / n, n };
+  };
+  const restLit = litness(0);
+  const cut = SWORD_SMEAR_FRAMES.map(litness);
+  const cutMean = cut.reduce((a, c) => a + c.mean, 0) / cut.length;
+  assert.ok(cutMean > restLit.mean, `the cut averages dimmer than the sword at rest (${cutMean.toFixed(1)} against ${restLit.mean.toFixed(1)})`);
+  // …and no single frame of it falls back to rest brightness. The average alone would let one dark
+  // frame hide behind three bright ones, and one dark frame at 30 ms is exactly what the eye reads
+  // as the blade blinking out. The 3% is for the first cut frame, which is still almost at the rest
+  // angle and equals it to within rounding.
+  for (let k = 0; k < cut.length; k++) {
+    assert.ok(
+      cut[k].mean >= restLit.mean * 0.97,
+      `cut frame ${SWORD_SMEAR_FRAMES[k]} is dimmer than the sword at rest (${cut[k].mean.toFixed(1)} against ${restLit.mean.toFixed(1)})`,
+    );
+  }
+  // The blade also has to keep its LENGTH through the cut. It is drawn from the guard to the point,
+  // measured on the card, and it used to run 46 texels at the wind peak and 28 at the frame that
+  // connects — a sword that retracts 39% as it lands.
+  const guard = new Set([...RAMPS.gold]);
+  const bladeLen = (/** @type {number} */ i) => {
+    const ix = SET.sword[i].indices;
+    let gx = 0;
+    let gy = 0;
+    let gn = 0;
+    for (let k = 0; k < ix.length; k++) {
+      if (!guard.has(ix[k])) continue;
+      gx += k & 63;
+      gy += k >> 6;
+      gn++;
+    }
+    assert.ok(gn > 0, `pose ${i} has no crossguard on it`);
+    const t = SET.tips[i];
+    return Math.hypot(t.x - gx / gn, t.y - gy / gn);
+  };
+  const restLen = bladeLen(0);
+  for (let i = 0; i < SWORD_FRAMES; i++) {
+    assert.ok(
+      bladeLen(i) >= restLen * 0.9,
+      `pose ${i} draws only ${bladeLen(i).toFixed(1)} texels of blade against ${restLen.toFixed(1)} at rest: the sword retracts`,
+    );
+  }
+
   // And every pose is a different picture — eight frames of the same sword is not an animation.
   for (let i = 1; i < SWORD_FRAMES; i++) {
     const a = SET.sword[0].indices;
@@ -314,7 +399,12 @@ test('the crawler, the wraith and the sword are byte-identical to the art pinned
   assert.equal(livingHash(SET.wraith).toString(16), 'fbdb87b1', 'wraith, every living frame');
   let sw = 0x811c9dc5;
   for (const t of SET.sword) sw = Math.imul(sw ^ frameHash(t), 0x01000193) >>> 0;
-  assert.equal((sw >>> 0).toString(16), 'b05fe796', 'sword, every pose');
+  // Re-pinned in the ten-round art pass, on purpose: the cut used to be rendered with a `yaw` that
+  // swung the blade's LENGTH out of the screen plane once it had rolled flat (39% of the drawn
+  // steel gone at the frame that connects), and the poses that compensated for it put the point
+  // off the left edge of the card. The flat is now turned by spinning the blade about its own axis
+  // and the cut's `mx` keeps half a blade either side. b05fe796 was the art before that.
+  assert.equal((sw >>> 0).toString(16), '4d4213c4', 'sword, every pose');
 });
 
 // ─── Determinism ─────────────────────────────────────────────────────────────────────────────

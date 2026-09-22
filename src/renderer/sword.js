@@ -11,7 +11,7 @@
 import { RAMPS } from './palette.js';
 import { box, createMesh, lathe, renderMesh } from './models.js';
 import { AREA, SIZE, rampPickChunky, rampPickFlat } from './textures.js';
-import { rollMesh, scaleMeshXYZ } from './creature-kit.js';
+import { rollMesh, scaleMeshXYZ, spinMesh } from './creature-kit.js';
 import { addFist } from './hand.js';
 
 /** @typedef {import('./models.js').Mesh} Mesh */
@@ -193,6 +193,16 @@ function swordPose(i) {
     // clipped that way — because the grip is the one end of the sword whose position nobody is
     // looking at. Anchoring the middle keeps both ends in frame by construction.
     //
+    // …in frame only if `mx` leaves room for half a blade each side of it: the tip lands at
+    // `mx - 27·sin(roll)`, so a near-horizontal pose has about five texels of play and no more. The
+    // cut used to be written as `mx` marching 40 → 30 → 20 → 15, which put the point of the frame
+    // that CONNECTS at x −5.9 and of the follow-through at −11.9 — off a 64-texel card, sixteen
+    // texels of blade the art never drew, about 126 screen pixels at the shipped scale. It was
+    // invisible for as long as the yaw was foreshortening those same frames by 39%; fixing the
+    // foreshortening made the clipping appear, which is the usual way one bug hides another.
+    // Travel across the VIEW is the card's job (`WEAPON_SWEEP` slides the whole card left as the
+    // swing runs); travel across the CARD is a rotation and a descent, which is what this is now.
+    //
     // The shape of the list IS the weapon: one rest, four winding back and up over the shoulder
     // (the telegraph the player reads), four tearing down across the view, then five settling home.
     [0.46, 38, 40, 0.5], //  0 rest: blade up across the lower right
@@ -200,12 +210,12 @@ function swordPose(i) {
     [0.12, 43, 34, 0.34], //  2 wind
     [-0.08, 45, 32, 0.26], //  3 wind
     [-0.22, 46, 31, 0.2], //  4 wind peak: cocked past vertical — the frame the player reads
-    [0.30, 40, 33, 0.42], //  5 strike: breaking forward
-    [0.86, 30, 29, 0.62], //  6 strike: through the middle of the view
-    [1.28, 20, 31, 0.86], //  7 strike: the frame that connects
-    [1.50, 15, 36, 0.92], //  8 follow-through: nearly horizontal, flat to the eye
-    [1.28, 19, 39, 0.86], //  9 recover
-    [1.02, 25, 41, 0.78], // 10 recover
+    [0.30, 39, 32, 0.42], //  5 strike: breaking forward
+    [0.86, 31, 24, 0.62], //  6 strike: through the middle of the view
+    [1.28, 30, 30, 0.86], //  7 strike: the frame that connects
+    [1.50, 31, 38, 0.92], //  8 follow-through: nearly horizontal, flat to the eye
+    [1.28, 31, 41, 0.86], //  9 recover
+    [1.02, 30, 42, 0.78], // 10 recover
     [0.82, 30, 42, 0.68], // 11 recover
     [0.62, 35, 42, 0.58], // 12 recover
     [0.50, 37, 41, 0.52], // 13 recover, nearly home
@@ -218,6 +228,26 @@ function swordPose(i) {
   const dx = q[1] - SIZE / 2 + Math.sin(roll) * half;
   const dy = SWORD_ORIGIN_ROW - q[2] - Math.cos(roll) * half;
   return { roll, dx, dy, yaw: q[3] };
+}
+
+/**
+ * Where the pose's geometry PUTS the point, in card coordinates — before the 64x64 card gets the
+ * last word on it.
+ *
+ * The companion to {@link measureSwordTip}, and the pair is the whole point: one says where the
+ * sword was meant to end, the other where the art actually ends, and a gap between them is a blade
+ * the card has clipped. `enemies.test.mjs` asserts they agree, because "the tip is on a drawn
+ * texel" is true of a measured tip by construction and says nothing at all about whether the sword
+ * has a point on it.
+ * @param {number} i frame
+ * @returns {{x:number, y:number}}
+ */
+export function modelSwordTip(i) {
+  const q = swordPose(i);
+  // The pommel in card coordinates, then the reach out along the blade's roll.
+  const px = SIZE / 2 + q.dx;
+  const py = SWORD_ORIGIN_ROW - q.dy;
+  return { x: px - Math.sin(q.roll) * SWORD_REACH, y: py - Math.cos(q.roll) * SWORD_REACH };
 }
 
 /**
@@ -239,12 +269,19 @@ export const SWORD_SMEAR_FRAMES = Object.freeze([5, 6, 7, 8]);
 export function paintSword(i, stipple) {
   const buf = new Uint8Array(AREA);
   const pose = swordPose(i);
-  const mesh = rollMesh(swordMesh(), pose.roll, pose.dx, pose.dy);
+  // The flat is turned toward the eye by SPINNING the blade about its own axis, while it still runs
+  // up +y, and only then rolled. It used to be handed to `renderMesh` as a yaw — a rotation about
+  // the axis of the world — which is the same thing only while the sword is upright. By the frame
+  // that connects the blade has rolled 73 degrees and a yaw of 0.86 was swinging its LENGTH out of
+  // the screen plane: measured off the cards, the blade ran 46 texels from guard to point at the
+  // wind peak and 28 at the moment it lands, a 39% loss of drawn steel, so the sword visibly
+  // retracted as it struck. Spin, then roll, then render square on.
+  const mesh = rollMesh(spinMesh(swordMesh(), pose.yaw), pose.roll, pose.dx, pose.dy);
   renderMesh(
     mesh,
     SWORD_MATS,
     {
-      yaw: pose.yaw,
+      yaw: 0,
       pitch: 0.12,
       originRow: SWORD_ORIGIN_ROW,
       // Lit from the player's own torch: below and in front, which is the one light source the
@@ -266,8 +303,11 @@ export function paintSword(i, stipple) {
  * @param {number} frame
  * @returns {void}
  */
-/** The pommel's texel on the card: every pose rolls the blade about this point. */
+/** The pommel's texel on the card: the fallback anchor when a frame has no guard on it. */
 const SWORD_PIVOT_X = SIZE / 2;
+
+/** The crossguard's palette indices — the blade's root, findable in any pose. */
+const GUARD_RAMP = new Set(RAMPS.gold);
 
 /**
  * Where a painted pose's point actually is: the drawn texel furthest from the pommel.
@@ -283,14 +323,35 @@ const SWORD_PIVOT_X = SIZE / 2;
  * @returns {{x:number, y:number}}
  */
 export function measureSwordTip(indices) {
+  // Furthest from the GUARD, which is measured off the frame too — the brass crossbar is the one
+  // landmark on the card that is unambiguously the blade's root, and finding it costs one pass.
+  //
+  // The anchor used to be a fixed point, the pommel's texel at the bottom of the card, on the
+  // assumption that every pose rolls about it. The poses also SLIDE, and once the follow-through
+  // was rolled flat and its grip pushed right, the drawn texel furthest from that fixed point was
+  // the stub of WRIST at (62, 36) — 39.7 texels away against the point's 38.9. The renderer would
+  // have stroked the cut's motion streak off the back of the player's hand. An anchor assumed is an
+  // anchor that goes wrong on exactly the pose that moved.
+  const gold = GUARD_RAMP;
+  let ax = 0;
+  let ay = 0;
+  let an = 0;
+  for (let i = 0; i < indices.length; i++) {
+    if (!gold.has(indices[i])) continue;
+    ax += i & 63;
+    ay += i >> 6;
+    an++;
+  }
+  const ox = an > 0 ? ax / an : SWORD_PIVOT_X;
+  const oy = an > 0 ? ay / an : SWORD_ORIGIN_ROW;
   let bx = SWORD_PIVOT_X;
   let by = SWORD_ORIGIN_ROW;
   let best = -1;
   for (let y = 0; y < SIZE; y++) {
     for (let x = 0; x < SIZE; x++) {
       if (indices[(y << 6) | x] === 0) continue;
-      const dx = x - SWORD_PIVOT_X;
-      const dy = y - SWORD_ORIGIN_ROW;
+      const dx = x - ox;
+      const dy = y - oy;
       const d = dx * dx + dy * dy;
       if (d > best) {
         best = d;

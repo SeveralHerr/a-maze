@@ -86,6 +86,35 @@ export function rollMesh(m, angle, dx, dy) {
 }
 
 /**
+ * Rotate a mesh about the **y** axis (its own upright axis), in place.
+ *
+ * The companion to {@link rollMesh}, and the difference between them is the difference between
+ * turning a blade's flat toward the eye and pointing the whole sword away from it. `renderMesh`'s
+ * `yaw` rotates about the axis of the WORLD, which is the same thing only while the model still
+ * stands upright; once a sword has been rolled 86 degrees, yawing it swings its length out of the
+ * screen plane and the blade foreshortens by `cos(yaw)`. Spin first, roll second, render at yaw 0,
+ * and the flat turns while the length stays.
+ * @param {Mesh} m
+ * @param {number} angle radians
+ * @returns {Mesh} the same mesh
+ */
+export function spinMesh(m, angle) {
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  for (let i = 0; i < m.p.length; i += 3) {
+    const x = m.p[i];
+    const z = m.p[i + 2];
+    m.p[i] = x * c + z * s;
+    m.p[i + 2] = -x * s + z * c;
+    const nx = m.n[i];
+    const nz = m.n[i + 2];
+    m.n[i] = nx * c + nz * s;
+    m.n[i + 2] = -nx * s + nz * c;
+  }
+  return m;
+}
+
+/**
  * Scale a whole mesh about the model origin, in place.
  *
  * The creatures are authored at whatever size reads well as geometry and then scaled to **fill the
