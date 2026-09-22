@@ -22,6 +22,7 @@ import {
   normalizeMapMode,
   paintTiles,
   readMapMode,
+  repaintBreaks,
   resetMapMode,
   setMapMode,
 } from './map.js';
@@ -460,9 +461,184 @@ test('the map scroll is never charted — not as a gem, not at all — and unkno
   const withMap = raster([{ id: 0, kind: 'map', ...at }]);
   const withGem = raster([{ id: 0, kind: 'gem', ...at }]);
   const withRelic = raster([{ id: 0, kind: 'relic', ...at }]);
+  // A pickaxe (§4.13) is not charted either: most of them lie in sealed chambers, and a swatch the
+  // legend cannot explain is how the old START colour got itself removed.
+  const withPick = raster([{ id: 0, kind: 'pick', ...at }]);
+  assert.deepEqual(withPick, empty, 'a pickaxe leaves its tile as plain floor, and does not throw');
+  for (const kind of [undefined, null, 7, {}, 'constructor', '__proto__']) {
+    assert.deepEqual(raster([{ id: 0, kind, ...at }]), empty, `kind ${String(kind)} is skipped`);
+  }
   assert.notDeepEqual(withGem, empty, 'sanity: a gem is charted');
   assert.deepEqual(withMap, empty, 'the scroll leaves its tile as plain floor');
   assert.deepEqual(withRelic, empty, 'an unknown kind is not drawn as a gem');
+});
+
+// ─── The Deep wave (§4.13): walls that stop being walls, and walls that keep a secret ─────────
+
+/**
+ * The tile values the maze module stamps, read out of `src/maze/constants.js` — not copied. A list
+ * written here would still say "2, 3, 4" on the day a fifth kind of wall is added.
+ * @returns {Promise<Record<string, number>>}
+ */
+async function contractTiles() {
+  const { TILE } = await import('../maze/constants.js');
+  assert.ok(Object.keys(TILE).length >= 5, `TILE has the Deep wave's members (${Object.keys(TILE).join(', ')})`);
+  return TILE;
+}
+
+test('cracked, spiked and crumbling walls chart as ORDINARY wall — secrets stay secret', async () => {
+  const TILE = await contractTiles();
+  const mw = 5;
+  const solid = Object.keys(TILE).filter((k) => TILE[k] !== TILE.FLOOR);
+  assert.ok(solid.length >= 4, `more than one kind of wall to compare (${solid.join(', ')})`);
+  const colourOf = (/** @type {number} */ value) => {
+    const tiles = new Uint8Array(mw).fill(value);
+    const out = new Uint32Array(mw);
+    paintTiles(out, mw, 1, 0, 0, mw - 1, 0, tiles, new Uint8Array(mw).fill(1), null, -1, new Int32Array([mw, 1, -1, -1]));
+    assert.ok(out.every((px) => px === out[0] && px !== 0));
+    return out[0];
+  };
+  const wall = colourOf(TILE.WALL);
+  assert.notEqual(colourOf(TILE.FLOOR), wall, 'control: floor and wall are different colours');
+  for (const name of solid) {
+    assert.equal(colourOf(TILE[name]), wall, `TILE.${name} (${TILE[name]}) is indistinguishable from a plain wall`);
+  }
+});
+
+test('repaintBreaks repaints exactly the new breaks, and only tiles already on the raster', () => {
+  const mw = 6;
+  const mh = 4;
+  const tiles = new Uint8Array(mw * mh).fill(1);
+  const explored = new Uint8Array(mw * mh);
+  for (let i = 0; i < 12; i++) explored[i] = 1; // the top two rows have been seen
+  const out = new Uint32Array(mw * mh);
+  paintTiles(out, mw, mh, 0, 0, mw - 1, mh - 1, tiles, explored, null, -1, new Int32Array([mw, mh, -1, -1]));
+  const wall = out[0];
+
+  // Break tile 8 (seen) and tile 20 (not seen yet); an old break at index 0 of the list is skipped.
+  tiles[3] = 0;
+  tiles[8] = 0;
+  tiles[20] = 0;
+  const bounds = new Int32Array([mw, mh, -1, -1]);
+  const n = repaintBreaks(out, mw, mh, tiles, null, -1, [3, 8, 20], 1, bounds);
+  assert.equal(n, 1, 'one pixel: the seen one that is new');
+  assert.notEqual(out[8], wall, 'the broken wall is floor on the map now');
+  assert.equal(out[3], wall, 'a break before the cursor is not revisited (it was done already)');
+  assert.equal(out[20], 0, 'an unexplored tile stays unpainted — it is not revealed by being broken');
+  assert.deepEqual([...bounds], [2, 1, 2, 1], 'the dirty rect is that one pixel');
+
+  // Garbage in the list never writes outside the raster and never throws.
+  const before = out.slice();
+  const junk = /** @type {any} */ ([-1, mw * mh, 1e9, NaN, 2.5, '8', null, undefined, {}]);
+  assert.equal(repaintBreaks(out, mw, mh, tiles, null, -1, junk, 0, bounds), 0);
+  assert.deepEqual(out, before);
+});
+
+test('a wall broken mid-level turns to floor on the map, at a cost of O(new breaks)', () => {
+  /** @type {any} */
+  let img = null;
+  /** @type {any[]} */
+  const canvases = [];
+  const view = createMapView({
+    createCanvas: (w, h) => {
+      const c = fakeCanvas(w, h);
+      canvases.push(c);
+      const make = c.__ctx.createImageData;
+      c.__ctx.createImageData = (/** @type {number} */ cw, /** @type {number} */ ch) => {
+        const made = make(cw, ch);
+        if (img === null) img = made;
+        return made;
+      };
+      return c;
+    },
+    now: () => 0,
+  });
+  const state = makeState(20, 20);
+  const { width, tiles } = state.levelData.maze;
+  state.explored.fill(1);
+  state.breaks = [];
+  view.update(state, 0);
+  view.update(state, 0.016);
+  const px = (/** @type {number} */ idx) => new Uint32Array(img.data.buffer)[idx];
+  const wallIdx = 2 * width + 2; // (2,2): a pillar between cells, solid in `makeMaze`
+  const floorIdx = 1 * width + 1;
+  assert.notEqual(tiles[wallIdx], 0, 'control: that tile is a wall');
+  assert.notEqual(px(wallIdx), px(floorIdx), 'control: and it is charted as one');
+
+  // The sim breaks it: the tile becomes floor and its index is appended to `state.breaks`.
+  tiles[wallIdx] = 0;
+  // Control — the raster is incremental, so WITHOUT the list the map keeps the wall forever.
+  view.update(state, 0.032);
+  assert.notEqual(px(wallIdx), px(floorIdx), 'control: a changed tile alone is never repainted');
+
+  state.breaks.push(wallIdx);
+  const puts = canvases[0].__ctx.calls.put.length;
+  view.update(state, 0.048);
+  assert.equal(px(wallIdx), px(floorIdx), 'the broken wall is floor on the map');
+  assert.equal(view.stats().painted, 1, 'exactly one pixel was repainted');
+  const put = canvases[0].__ctx.calls.put;
+  assert.equal(put.length, puts + 1, 'and flushed');
+  assert.deepEqual(put[put.length - 1], [2, 2, 1, 1], 'as a one-pixel dirty rect, not the whole raster');
+
+  // Steady state again: the list is not re-walked.
+  view.update(state, 0.064);
+  assert.equal(view.stats().painted, 0);
+  assert.equal(canvases[0].__ctx.calls.put.length, puts + 1, 'an unchanged list costs no flush');
+  assert.equal(view.exploredCount(), width * state.levelData.maze.height, 'a repaint is not a new explored tile');
+});
+
+test('breaks are caught up after the map was closed, and reset with the level', () => {
+  const { view } = makeView();
+  const state = makeState(10, 10);
+  const { width, tiles } = state.levelData.maze;
+  state.explored.fill(1);
+  state.breaks = [];
+  view.update(state, 0);
+
+  // Two walls come down while the map is off (no update() calls at all).
+  for (const idx of [2 * width + 2, 4 * width + 4]) {
+    tiles[idx] = 0;
+    state.breaks.push(idx);
+  }
+  view.update(state, 60); // stale gap: the exact-rescan path
+  assert.equal(view.stats().painted, 2, 'both are repainted on the first frame the map is open again');
+
+  // A new level hands over a FRESH array (like `marks`): identity resets the cursor. Its first
+  // entry must be applied even though the old list was longer.
+  const next = makeState(10, 10);
+  next.explored.fill(1);
+  next.breaks = [];
+  view.update(next, 61);
+  next.levelData.maze.tiles[2 * width + 2] = 0;
+  next.breaks.push(2 * width + 2);
+  view.update(next, 61.016);
+  assert.equal(view.stats().painted, 1, 'the new level starts counting from zero');
+
+  // Same level, a fresh array (a continue re-seeds it): every entry is re-applied, once.
+  next.breaks = [2 * width + 2];
+  view.update(next, 61.032);
+  assert.equal(view.stats().painted, 1);
+  view.update(next, 61.048);
+  assert.equal(view.stats().painted, 0);
+
+  // A reducer that REUSES one array across levels (clears it, refills it to the same length before
+  // the map next looks) defeats both the identity and the got-shorter test. The level change itself
+  // resets the cursor, so the contract's "fresh array per level" is a courtesy, not a dependency.
+  const third = makeState(10, 10);
+  third.explored.fill(1);
+  third.breaks = next.breaks;
+  third.breaks.length = 0;
+  third.levelData.maze.tiles[4 * width + 4] = 0;
+  third.breaks.push(4 * width + 4);
+  view.update(third, 61.05);
+  assert.equal(view.stats().painted - third.levelData.maze.width * third.levelData.maze.height, 1, 'a reused array is re-walked on a new level');
+
+  // A state with no `breaks` at all (Classic Descent fixtures, older saves) is simply inert.
+  delete next.breaks;
+  view.update(next, 61.056);
+  next.breaks = /** @type {any} */ ('nope');
+  view.update(next, 61.08);
+  assert.equal(view.stats().painted, 0);
 });
 
 test('a mismatched explored buffer is refused rather than read out of bounds', () => {

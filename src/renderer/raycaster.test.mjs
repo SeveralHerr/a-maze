@@ -26,7 +26,7 @@ import { createRaycaster } from './raycaster.js';
 import { createTextures } from './textures.js';
 import { C } from './palette.js';
 import { POSES, PREVIEW_TORCHES, buildPreviewMaze, previewItems } from './preview-scene.js';
-import { createCombatTextures } from './enemies.js';
+import { CREATURE_KINDS, ENEMY_ART, createCombatTextures } from './enemies.js';
 
 /** Painting textures costs ~20 ms; every test shares one set. */
 const textures = createTextures(7);
@@ -1759,7 +1759,9 @@ function foe(over = {}) {
   return {
     id: 0, kind: 'crawler', x: 3.5, y: 2.5, px: 3.5, py: 2.5, angle: Math.PI,
     hp: 30, hpMax: 30, st: 1, t: 0, cool: 0, anim: 0, lkx: 0, lky: 0,
-    hunt: 0, hurt: 0, damage: 9, awake: true, poise: 0, ...over,
+    hunt: 0, hurt: 0, damage: 9, awake: true, poise: 0,
+    // The Deep wave's fields (§4.13): a Gorger's prey, whether a Pilferer carries the torch.
+    prey: -1, carry: false, back: -1, ...over,
   };
 }
 
@@ -1794,7 +1796,49 @@ test('combat: an enemy is only drawn once the art is installed, and then it is',
   rc.dispose();
 });
 
-test('combat: a dead enemy stops being drawn once its corpse timer is up', () => {
+test('combat: a cold kind takes none of the sconce amber, a warm one does (§4.13)', () => {
+  // Isolated from the palettes: BOTH kinds are drawn with the crawler's frames, so the only thing
+  // that differs is `ENEMY_ART[kind].warm`. The cold one must come out bluer under the same sconce.
+  const maze = room();
+  const { rc, read } = makeRenderer();
+  const swapped = { ...combat };
+  for (const kind of CREATURE_KINDS) swapped[kind] = combat.crawler;
+  rc.setCombatTextures(swapped);
+  const view = makeView(maze, { player: { x: 1.5, y: 2.5, angle: 0 }, torches: [{ x: 4, y: 2, face: 2 }] });
+
+  /** Mean red-minus-blue of the pixels this enemy changed: how amber the creature reads. */
+  const warmthOf = (kind) => {
+    /** @type {any} */ (view).enemies = [];
+    rc.render(view);
+    const bare = read().slice();
+    /** @type {any} */ (view).enemies = [foe({ kind })];
+    rc.render(view);
+    const px = read();
+    let sum = 0;
+    let n = 0;
+    for (let i = 0; i < px.length; i++) {
+      if (px[i] === bare[i]) continue;
+      sum += ((px[i] >>> 0) & 0xff) - ((px[i] >>> 16) & 0xff); // little-endian: r − b
+      n++;
+    }
+    assert.ok(n > 100, `${kind} drew enough pixels to measure (${n})`);
+    return sum / n;
+  };
+
+  const cold = CREATURE_KINDS.filter((k) => !ENEMY_ART[k].warm);
+  const warm = CREATURE_KINDS.filter((k) => ENEMY_ART[k].warm);
+  assert.ok(cold.length > 0 && warm.length > 0, 'the art table has both a cold kind and a warm one');
+  const coldest = Math.max(...cold.map(warmthOf));
+  const warmest = Math.min(...warm.map(warmthOf));
+  assert.ok(warmest > coldest + 2, `warm kinds read amber (${warmest.toFixed(1)}) against cold (${coldest.toFixed(1)})`);
+  rc.setCombatTextures(combat);
+  rc.dispose();
+});
+
+test('combat: remains stay on the cobbles for as long as the floor lasts (§4.13)', () => {
+  // The inverse of what this test asserted before the Deep wave, and deliberately: a body is the
+  // breadcrumb that says "I have been here", so it may never quietly disappear. The promise moved,
+  // so the assertion moved with it rather than being deleted.
   const maze = room();
   const { rc, read } = makeRenderer();
   rc.setCombatTextures(combat);
@@ -1804,11 +1848,172 @@ test('combat: a dead enemy stops being drawn once its corpse timer is up', () =>
 
   /** @type {any} */ (view).enemies = [foe({ st: 6, t: 0.2 })];
   rc.render(view);
-  assert.ok(diffCount(bare, read()) > 100, 'a fresh corpse is still on the cobbles');
+  const fresh = diffCount(bare, read());
+  assert.ok(fresh > 100, 'a fresh corpse is on the cobbles');
 
-  /** @type {any} */ (view).enemies = [foe({ st: 6, t: 99 })];
+  // Minutes later — the sim pins `t` at CORPSE_SECONDS, but even a runaway timer must not erase it.
+  /** @type {any} */ (view).enemies = [foe({ st: 6, t: 999 })];
   rc.render(view);
-  assert.equal(diffCount(bare, read()), 0, 'a long-dead one is gone');
+  const later = diffCount(bare, read());
+  assert.ok(later > 100, `the body is still drawn long after it fell (${later} px)`);
+  assert.ok(Math.abs(later - fresh) < fresh * 0.5, 'and it has settled, not shrunk away');
+  rc.dispose();
+});
+
+test('combat: a Pilferer carrying the torch draws a flame over it, and only while it carries', () => {
+  const maze = room();
+  const { rc, read } = makeRenderer();
+  rc.setCombatTextures(combat);
+  const view = makeView(maze, { player: { x: 1.5, y: 2.5, angle: 0 } });
+  /** @type {any} */ (view).enemies = [foe({ kind: 'thief', carry: false })];
+  rc.render(view);
+  const empty = read().slice();
+
+  /** @type {any} */ (view).enemies = [foe({ kind: 'thief', carry: true })];
+  rc.render(view);
+  const lit = diffCount(empty, read());
+  assert.ok(lit > 30, `the carried torch adds pixels above the thief (${lit})`);
+
+  // A dead carrier drops it: no flame floating over a corpse.
+  /** @type {any} */ (view).enemies = [foe({ kind: 'thief', carry: true, st: 6, t: 2 })];
+  rc.render(view);
+  const deadPixels = read().slice();
+  /** @type {any} */ (view).enemies = [foe({ kind: 'thief', carry: false, st: 6, t: 2 })];
+  rc.render(view);
+  assert.equal(diffCount(deadPixels, read()), 0, 'a fallen carrier draws no flame');
+  rc.dispose();
+});
+
+test('combat: every kind in the art table draws ITS OWN art, and no two look alike', () => {
+  const maze = room();
+  const { rc, read } = makeRenderer();
+  rc.setCombatTextures(combat);
+  const view = makeView(maze, { player: { x: 1.5, y: 2.5, angle: 0 } });
+  rc.render(view);
+  const bare = read().slice();
+  /** @type {Map<string, Uint32Array>} */
+  const shots = new Map();
+  // Derived from the art table, not a hand-written list: a fifth creature is covered the day it
+  // exists, and an extraction that silently matched nothing would fail the floor assertion below.
+  assert.ok(CREATURE_KINDS.length >= 4, 'the art table has every kind of §4.13');
+  for (const kind of CREATURE_KINDS) {
+    /** @type {any} */ (view).enemies = [foe({ kind })];
+    rc.render(view);
+    const px = read().slice();
+    assert.ok(diffCount(bare, px) > 150, `${kind} is drawn`);
+    shots.set(kind, px);
+  }
+  for (const a of CREATURE_KINDS) {
+    for (const b of CREATURE_KINDS) {
+      if (a >= b) continue;
+      assert.ok(diffCount(shots.get(a), shots.get(b)) > 80, `${a} and ${b} do not look alike`);
+    }
+  }
+  // …and each kind reads ITS OWN frame list, which "they look different" does not prove: every
+  // kind also has its own card scale, so a renderer that drew one creature's art at four sizes
+  // would pass the comparison above. Hand it a set whose frames are all the crawler's: every other
+  // kind must change, or it was never looking up its own art.
+  const swapped = { ...combat };
+  for (const kind of CREATURE_KINDS) if (kind !== 'crawler') swapped[kind] = combat.crawler;
+  rc.setCombatTextures(swapped);
+  for (const kind of CREATURE_KINDS) {
+    /** @type {any} */ (view).enemies = [foe({ kind })];
+    rc.render(view);
+    const moved = diffCount(shots.get(kind), read());
+    if (kind === 'crawler') assert.equal(moved, 0, 'the crawler was not swapped and must not move');
+    else assert.ok(moved > 80, `${kind} drew the crawler's frames (${moved} px changed)`);
+  }
+  rc.setCombatTextures(combat);
+  rc.dispose();
+});
+
+test('breaks: opening a wall mid-level lets the light and the geometry through (§4.13)', () => {
+  // A 7×7 room split by an interior wall, with a sconce on the far side: the player sees a dark
+  // dead end. Break the wall — the way a pickaxe does, by writing the tile and appending its index
+  // to `view.breaks` — and the frame must change, both because the corridor is open and because
+  // the torch's BAKED visibility (which is per level) has to be forgotten.
+  const width = 7;
+  const height = 7;
+  const tiles = new Uint8Array(width * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      tiles[y * width + x] = x === 0 || y === 0 || x === width - 1 || y === height - 1 ? 1 : 0;
+    }
+  }
+  const wall = 3 * width + 3;
+  for (let y = 1; y < height - 1; y++) tiles[y * width + 3] = 1; // a full partition at x = 3
+  const maze = { width, height, cols: 3, rows: 3, tiles, start: { x: 1, y: 3 }, exit: { x: 5, y: 3 }, seed: 1 };
+
+  const { rc, read } = makeRenderer();
+  const view = makeView(maze, {
+    player: { x: 1.5, y: 3.5, angle: 0 },
+    // Mounted on the partition's far face, so it lights the far side only.
+    torches: [{ x: 3, y: 3, face: 0 }],
+  });
+  /** @type {any} */ (view).breaks = [];
+  rc.render(view);
+  const shut = read().slice();
+
+  // Two frames with nothing changed must be identical — otherwise the test below proves nothing.
+  rc.render(view);
+  assert.equal(diffCount(shut, read()), 0, 'a still frame is stable');
+
+  // Open the tile WITHOUT telling the renderer. The geometry changes by itself — walls are read
+  // from `tiles` every frame — so this is the frame a renderer that ignored `breaks` would draw.
+  tiles[wall] = 0;
+  rc.render(view);
+  const geometryOnly = read().slice();
+  assert.ok(diffCount(shut, geometryOnly) > 300, 'the opening itself is visible');
+
+  // Now append the break, exactly as the pickaxe does. The only thing left that can change is what
+  // the renderer CACHES per level: the sconce's baked visibility window, and the spatial indexes.
+  /** @type {any} */ (view).breaks = [wall];
+  rc.render(view);
+  const lit = diffCount(geometryOnly, read());
+  assert.ok(lit > 40, `the torch's baked visibility was forgotten, so its light reaches through (${lit} px)`);
+  rc.dispose();
+});
+
+test('items: a pickaxe on the floor is drawn, and an unknown kind is not (§4.13)', () => {
+  const maze = room();
+  const { rc, read } = makeRenderer();
+  const view = makeView(maze, { player: { x: 1.5, y: 2.5, angle: 0 } });
+  /** @type {any} */ (view).items = [];
+  rc.render(view);
+  const bare = read().slice();
+
+  /** @type {any} */ (view).items = [{ id: 0, kind: 'pick', x: 3.2, y: 2.5, taken: false }];
+  rc.render(view);
+  const drawn = diffCount(bare, read());
+  assert.ok(drawn > 60, `the pickaxe is on the cobbles (${drawn} px)`);
+
+  /** The lowest screen row this item painted — where its feet are. @param {any} item */
+  const footRow = (item) => {
+    /** @type {any} */ (view).items = [];
+    rc.render(view);
+    const off = read().slice();
+    /** @type {any} */ (view).items = [item];
+    rc.render(view);
+    const px = read();
+    const w = 960 / 2; // the framebuffer is half the css width; only the row index matters
+    let low = -1;
+    for (let i = 0; i < px.length; i++) if (px[i] !== off[i]) low = Math.max(low, Math.floor(i / w));
+    return low;
+  };
+  // A pickaxe and a map scroll on the same tile must REST ON THE SAME FLOOR, whatever their cards'
+  // heights: both offsets come from the one formula (§4.5). A hovering or buried item is the exact
+  // defect that formula exists to prevent, and it is invisible in a "did it draw" check.
+  const pickFoot = footRow({ id: 0, kind: 'pick', x: 3.2, y: 2.5, taken: false });
+  const scrollFoot = footRow({ id: 0, kind: 'map', x: 3.2, y: 2.5, taken: false });
+  assert.ok(Math.abs(pickFoot - scrollFoot) <= 2, `the pickaxe stands on the floor (row ${pickFoot} vs the scroll's ${scrollFoot})`);
+
+  // Taken, and unknown, both draw nothing — an unknown kind must never borrow another's art.
+  /** @type {any} */ (view).items = [{ id: 0, kind: 'pick', x: 3.2, y: 2.5, taken: true }];
+  rc.render(view);
+  assert.equal(diffCount(bare, read()), 0, 'a taken pickaxe is gone');
+  /** @type {any} */ (view).items = [{ id: 0, kind: 'lantern', x: 3.2, y: 2.5, taken: false }];
+  rc.render(view);
+  assert.equal(diffCount(bare, read()), 0, 'an unknown kind draws nothing');
   rc.dispose();
 });
 

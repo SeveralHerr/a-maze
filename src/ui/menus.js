@@ -691,6 +691,9 @@ const DEFAULT_CONTROL_HINTS = Object.freeze([
   Object.freeze({ label: 'Look', keys: 'Mouse', pad: 'Right stick' }),
   Object.freeze({ label: 'Attack', keys: 'F / Space', pad: 'RT' }),
   Object.freeze({ label: 'Chalk', keys: 'C', pad: 'X' }),
+  // The pickaxe (§4.13). A left trigger, not a bumper: it spends a single-use item, so it has to
+  // be a deliberate squeeze — the same rule that keeps Mute off the shoulders.
+  Object.freeze({ label: 'Pickaxe', keys: 'R', pad: 'LT' }),
   Object.freeze({ label: 'Map', keys: 'M / Tab', pad: 'View' }),
   Object.freeze({ label: 'Auto Explore', keys: 'O' }),
   Object.freeze({ label: 'Pause', keys: 'Esc / P', pad: 'Menu' }),
@@ -722,6 +725,12 @@ const TOUCH_MAP = Object.freeze({ label: 'Map', keys: 'Map Button' });
 const TOUCH_AUTO = Object.freeze({ label: 'Auto Explore', keys: 'Auto Button' });
 /** New Descent's sword (§4.11). The AUTO button is hidden in that mode and this one takes its slot. */
 const TOUCH_ATTACK = Object.freeze({ label: 'Attack', keys: 'Attack Button' });
+/**
+ * The pickaxe (§4.13). Named "when carried" because the PICK button only exists while `run.picks`
+ * is above zero — the same honesty the chalk tables buy by existing: a Controls screen that names a
+ * button the player cannot see is worse than one that omits it.
+ */
+const TOUCH_PICK = Object.freeze({ label: 'Pickaxe', keys: 'Pick Button (When Carried)' });
 const TOUCH_PAUSE = Object.freeze({ label: 'Pause', keys: 'Pause Button' });
 const TOUCH_CHOOSE = Object.freeze({ label: 'Choose', keys: 'Tap' });
 
@@ -752,6 +761,7 @@ const TOUCH_CONTROL_HINTS = Object.freeze([
 const TOUCH_CONTROL_HINTS_COMBAT = Object.freeze([
   TOUCH_MOVE,
   TOUCH_ATTACK,
+  TOUCH_PICK,
   TOUCH_CHALK,
   TOUCH_LOOK,
   TOUCH_MAP,
@@ -778,6 +788,7 @@ const TOUCH_CONTROL_HINTS_NO_CHALK = Object.freeze([
 const TOUCH_CONTROL_HINTS_COMBAT_NO_CHALK = Object.freeze([
   TOUCH_MOVE,
   TOUCH_ATTACK,
+  TOUCH_PICK,
   TOUCH_LOOK,
   TOUCH_MAP,
   TOUCH_PAUSE,

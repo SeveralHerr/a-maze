@@ -26,6 +26,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
@@ -56,6 +57,51 @@ function loadTypeScript() {
   }
   return null;
 }
+
+/**
+ * Every shipped `.js` file under src/ui, relative to it, read off the DISK.
+ * @param {string} dir absolute
+ * @param {string} [prefix]
+ * @returns {string[]}
+ */
+function shippedFiles(dir, prefix = '') {
+  /** @type {string[]} */
+  const out = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) out.push(...shippedFiles(path.join(dir, entry.name), `${prefix}${entry.name}/`));
+    else if (entry.name.endsWith('.js')) out.push(prefix + entry.name);
+  }
+  return out;
+}
+
+test('every shipped src/ui file is in the type-check list (the list is read off the disk)', (t) => {
+  // WHY: `tsconfig.json`'s `files` is a hand-written list, and the gate below only FAILS on
+  // diagnostics inside it — anything else is printed as "not this module's to fix". So a new file
+  // nobody added to the list is type-checked by nobody while still opening with `// @ts-check`:
+  // the Deep wave added `audio/cues-deep.js` and `audio/dread.js`, and the gate stayed green
+  // without ever having looked at either. A list beside the real thing drifts in the member nobody
+  // transcribed; the directory is the real thing.
+  const ts = loadTypeScript();
+  if (ts === null) {
+    t.skip(MISSING);
+    return;
+  }
+  const read = ts.readConfigFile(CONFIG, ts.sys.readFile);
+  const listed = new Set((read.config.files || []).map((/** @type {string} */ f) => f.replace(/\\/g, '/')));
+  const onDisk = shippedFiles(HERE);
+  // A floor, so a walk that silently found nothing cannot pass vacuously.
+  assert.ok(onDisk.length >= 15, `walked src/ui (${onDisk.length} shipped files)`);
+  assert.deepEqual(
+    onDisk.filter((f) => !listed.has(f)),
+    [],
+    'shipped files missing from src/ui/tsconfig.json "files" — nothing type-checks them',
+  );
+  assert.deepEqual(
+    [...listed].filter((f) => !onDisk.includes(f)),
+    [],
+    'src/ui/tsconfig.json names files that no longer exist',
+  );
+});
 
 test('src/ui type-checks clean: the `// @ts-check` in every file is actually enforced', (t) => {
   const ts = loadTypeScript();

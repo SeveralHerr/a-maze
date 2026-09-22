@@ -30,6 +30,8 @@
     "audio/constants.js",
     "audio/cues.js",
     "audio/cues-combat.js",
+    "audio/cues-deep.js",
+    "audio/dread.js",
     "audio/events.js",
     "audio/graph.js",
     "audio/music.js",

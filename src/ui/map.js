@@ -436,7 +436,51 @@ export function paintTiles(
 }
 
 /**
+ * Repaint the tiles a wall was just broken out of (§4.13: the sword through a cracked seal, or a
+ * pickaxe through anything). The raster is incremental — a painted pixel is never revisited — so a
+ * wall that turns into floor mid-level would otherwise stay a wall on the map for the rest of the
+ * floor, across a corridor the player is standing in.
+ *
+ * O(new breaks): it walks `breaks[from..]` and touches exactly those pixels. A tile that has not
+ * been painted yet is left alone — it is unexplored, and `paintTiles` will read the (now floor)
+ * tile when it is. An index outside the raster is skipped, never written.
+ *
+ * @param {Uint32Array} out32 raster, `mw*mh` pixels
+ * @param {number} mw raster width in tiles
+ * @param {number} mh raster height in tiles
+ * @param {Uint8Array} tiles the maze tiles, already holding the broken tile as floor
+ * @param {Uint8Array|null} itemLayer
+ * @param {number} exitIdx
+ * @param {ReadonlyArray<number>} breaks `state.breaks`: tile indices broken on this level
+ * @param {number} from how many of them have been applied already
+ * @param {Int32Array} bounds in/out dirty rect, as for {@link paintTiles}
+ * @returns {number} how many pixels were repainted
+ */
+export function repaintBreaks(out32, mw, mh, tiles, itemLayer, exitIdx, breaks, from, bounds) {
+  const total = mw * mh;
+  let painted = 0;
+  for (let i = from < 0 ? 0 : from; i < breaks.length; i++) {
+    const idx = breaks[i];
+    // `idx | 0` rejects NaN, fractions and strings in one comparison.
+    if ((idx | 0) !== idx || idx < 0 || idx >= total || out32[idx] === 0) continue;
+    out32[idx] = colorFor(idx, tiles, itemLayer, exitIdx);
+    painted++;
+    const tx = idx % mw;
+    const ty = (idx / mw) | 0;
+    if (tx < bounds[0]) bounds[0] = tx;
+    if (ty < bounds[1]) bounds[1] = ty;
+    if (tx > bounds[2]) bounds[2] = tx;
+    if (ty > bounds[3]) bounds[3] = ty;
+  }
+  return painted;
+}
+
+/**
  * The packed colour one explored tile should have.
+ *
+ * "Wall" is **anything that is not floor**: `TILE.CRACKED`, `TILE.SPIKED` and `TILE.CRUMBLING`
+ * (2, 3, 4 — §4.13) all chart as ordinary wall. That is deliberate and pinned by a test — a cracked
+ * seal that showed up on the map would be a secret chamber with a sign on it.
  * @param {number} idx tile index
  * @param {Uint8Array} tiles
  * @param {Uint8Array|null} itemLayer
@@ -655,6 +699,14 @@ export function createMapView(options) {
   let liveItems = [];
   let liveCount = 0;
   let exitIdx = -1;
+  /**
+   * `state.breaks` (§4.13) as last seen — identity and how many of its entries are already on the
+   * raster — exactly the way the renderer treats `marks`. A fresh array per level resets the count
+   * by identity; so does one that got shorter.
+   * @type {ReadonlyArray<number>|null}
+   */
+  let breaksRef = null;
+  let breaksSeen = 0;
 
   let explored = 0;
   let sweepCursor = 0;
@@ -781,6 +833,8 @@ export function createMapView(options) {
     }
 
     levelRef = level;
+    breaksRef = null;
+    breaksSeen = 0;
     exitIdx = maze.exit.y * w + maze.exit.x;
     explored = 0;
     sweepCursor = 0;
@@ -962,6 +1016,21 @@ export function createMapView(options) {
       }
       sweepCursor = cursor;
       stats.scanned += swept;
+    }
+
+    // Walls broken since the last update (§4.13): repaint just those pixels. O(new breaks) — and
+    // `breaks` grows by one, on the rare frame it grows at all. The cursor survives the map being
+    // switched off, so a wall broken while it was closed is caught up on the first frame it is open.
+    const breaks = /** @type {any} */ (state).breaks;
+    if (Array.isArray(breaks)) {
+      if (breaks !== breaksRef || breaks.length < breaksSeen) {
+        breaksRef = breaks;
+        breaksSeen = 0;
+      }
+      if (breaks.length > breaksSeen) {
+        stats.painted += repaintBreaks(tile32, mw, mh, tiles, itemLayer, exitIdx, breaks, breaksSeen, dirty);
+        breaksSeen = breaks.length;
+      }
     }
 
     if (lastPrune < 0 || clock - lastPrune >= MAP.PRUNE_INTERVAL || clock < lastPrune) {
@@ -1923,6 +1992,8 @@ export function createMapView(options) {
   function reset() {
     levelRef = null;
     explored = 0;
+    breaksRef = null;
+    breaksSeen = 0;
     sweepCursor = 0;
     lastUpdate = -1;
     lastPrune = -1;

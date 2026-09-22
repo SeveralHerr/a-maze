@@ -24,6 +24,8 @@
  * | `audio/music.js`     | the level key, the depth ramp and the generative phrase engine |
  * | `audio/cues.js`      | the cue vocabulary (§4.6, §4.8, §4.9) |
  * | `audio/cues-combat.js` | the New Descent cue vocabulary (§4.11) |
+ * | `audio/cues-deep.js`   | the Deep wave cue vocabulary (§4.13), incl. the dread heartbeat |
+ * | `audio/dread.js`       | the dread: the continuous layer riding `derived.dread` (§4.13) |
  * | `audio/events.js`    | the `GameEvent` → cue switch |
  *
  * `AUDIO` is re-exported from here, so the published surface of §4.6 (`import { createAudio, AUDIO }
@@ -105,6 +107,7 @@ import {
   resolveDoc,
 } from './audio/webaudio.js';
 import { createCues } from './audio/cues.js';
+import { createDreadLayer } from './audio/dread.js';
 import { createEventRouter } from './audio/events.js';
 import { createGraph } from './audio/graph.js';
 import { createMusic } from './audio/music.js';
@@ -147,6 +150,8 @@ export { AUDIO };
  * @property {number} dropped    sounds dropped because no voice could be stolen
  * @property {number} time       `ctx.currentTime` in seconds (0 before unlock)
  * @property {number} failures   internal errors swallowed since boot
+ * @property {number} dread      the dread growl's gain as last written (§4.13): 0 with no Gorger
+ *   near, in Classic Descent, outside `playing` and while muted; `AUDIO.DREAD.gain` at dread 1
  * @property {string} state      `'absent'` (no WebAudio on this platform, or no context yet) |
  *   `'suspended'` | `'running'` | `'closed'` | `'disposed'` (torn down by `dispose()`) |
  *   `'failed'` (the error budget burned). The last three all mean "no sound from here on", but a
@@ -292,6 +297,12 @@ export function createAudio(options) {
    */
   let cues = null;
   /**
+   * The dread (§4.13): the continuous layer riding `derived.dread`. Built with the cues it
+   * schedules its heartbeat through; its growl nodes belong to the graph.
+   * @type {import('./audio/dread.js').DreadLayer|null}
+   */
+  let dreadLayer = null;
+  /**
    * The event router. Built with the cues, for the same reason.
    * @type {ReturnType<typeof createEventRouter>|null}
    */
@@ -305,6 +316,7 @@ export function createAudio(options) {
     dropped: 0,
     time: 0,
     failures: 0,
+    dread: 0,
     state: 'absent',
   };
 
@@ -619,6 +631,7 @@ export function createAudio(options) {
         // `sfx`/`sfxNoise` read `sfxBus`/`sfxSend` at call time, so the cues can be built before
         // the graph is: the only ordering this engine has left is "context first".
         cues = createCues({ now, rng, music: musicEngine, sfx, sfxNoise, setDuck, armHeartbeat });
+        dreadLayer = createDreadLayer({ graph, cues });
         router = createEventRouter({
           now,
           cues,
@@ -815,6 +828,11 @@ export function createAudio(options) {
         }
       }
 
+      // ── The dread (§4.13) ────────────────────────────────────────────────────────────────
+      // The fearful twin of the portal hum. A missing `derived.dread` (Classic Descent, an older
+      // state) reads as 0, which is silence. `lowFuel` is passed so there is one heart at a time.
+      dreadLayer.update(t, d ? d.dread : 0, playing && !silent(), lowFuel);
+
       // ── Generative ambience ──────────────────────────────────────────────────────────────
       const musicOn = music > 0.0005 && !silent() && phaseMusic > 0.05;
       // New Descent (§4.11): the drone swells with the nearest awake creature. It is the mode's only
@@ -922,6 +940,7 @@ export function createAudio(options) {
       nodes = null;
       graph = null;
       router = null;
+      dreadLayer = null;
       synth = null;
       cues = null;
       built = false;
@@ -970,6 +989,7 @@ export function createAudio(options) {
     statsOut.stolen = pool.stolen();
     statsOut.dropped = pool.dropped();
     statsOut.failures = failures;
+    statsOut.dread = dreadLayer ? dreadLayer.level() : 0;
     statsOut.time = ctx && typeof ctx.currentTime === 'number' ? ctx.currentTime : 0;
     statsOut.state = dead
       ? deadReason || 'failed'

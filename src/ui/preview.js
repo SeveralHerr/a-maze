@@ -253,6 +253,10 @@ const state = {
   explored: floodExplored(Math.round(MAP_W * MAP_H * 0.45)),
   run: {
     score: 4820,
+    // The Deep wave's run fields (§4.13). Present at their defaults so the preview state is a
+    // complete `RunStats` — `typecheck.test.mjs` is what says so.
+    picks: 0,
+    torchStolen: false,
     gems: 7,
     gemsTotal,
     fuel: lowFuel ? 16 : 78,
@@ -292,7 +296,7 @@ const state = {
     fullscreen: true,
     autoExplore: false,
   },
-  derived: { exitDist: 14, nearExit: 0.2, lowFuel: lowFuel, scrollSense: 0, threat: 0 },
+  derived: { exitDist: 14, nearExit: 0.2, lowFuel: lowFuel, scrollSense: 0, threat: 0, dread: 0 },
   events: [],
   // New Descent (§4.11). The preview drives Classic unless a screen asks otherwise, so the mode
   // fields are the quiet defaults — but they are PRESENT, because `GameState` says they always are.
@@ -330,6 +334,8 @@ const state = {
       ? { open: true, level: levelValue, ids: ['whisper', 'appraiser', 'ember'] }
       : { open: false, level: 0, ids: [] },
   marks: [],
+  // No wall has been broken in a preview (§4.13); the HUD and the map key on this array's identity.
+  breaks: [],
 };
 
 // ─── Unlocks (§4.9) ──────────────────────────────────────────────────────────────────────────

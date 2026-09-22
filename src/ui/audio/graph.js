@@ -5,6 +5,7 @@
  * ```
  *   one-shot voices ─┬─► sfxBus ──────────────────────► master ─► compressor ─► limiter ─► destination
  *   portal hum ──────┤     ▲
+ *   dread growl ─────┤     │
  *   torch flame ─────┘     └── [convolver: 1.3 s synthetic stone-room IR] ◄─ sfxSend ◄─ voice sends
  *   music plucks ────┬─► musicBus ────────────────────►
  *   dungeon drone ───┘     ▲
@@ -12,8 +13,8 @@
  * ```
  *
  * Built once, at the first successful `unlock()`, and torn down as a unit. Everything in here is
- * **always on**: the buses, the two convolvers, the portal hum, the torch flame bed and the music
- * drone all exist for the life of the engine with their gains parked at 0, because starting and
+ * **always on**: the buses, the two convolvers, the portal hum, the dread growl (§4.13), the torch
+ * flame bed and the music drone all exist for the life of the engine with their gains parked at 0, because starting and
  * stopping a sustained oscillator clicks and would need a state machine of its own.
  *
  * Two pieces of real synthesis live here rather than in a cue:
@@ -53,6 +54,7 @@ import { connect, pSet, pTarget, startNode } from './webaudio.js';
  * @property {AnyNode} sfxSend @property {AnyNode} musicSend
  * @property {AnyNode} portalGain @property {AnyNode} portalFilter @property {AnyNode} portalPan
  * @property {AnyNode} droneGain @property {AnyNode} torchGain
+ * @property {AnyNode} dreadGain @property {AnyNode} dreadFilter  the dread growl (§4.13)
  */
 
 /**
@@ -80,6 +82,8 @@ export function createGraph({ nodes, now, rng, seed, key, depth01 }) {
   /** @type {AnyNode} */ let droneGain = null;
   /** @type {AnyNode} */ let droneTone = null;
   /** @type {AnyNode} */ let torchGain = null;
+  /** @type {AnyNode} */ let dreadGain = null;
+  /** @type {AnyNode} */ let dreadFilter = null;
   /**
    * Frequency params that follow the level key, and their level-1 frequency in Hz (two parallel
    * flat arrays so `setDepth` retunes them without walking objects). The portal is in here too:
@@ -142,6 +146,9 @@ export function createGraph({ nodes, now, rng, seed, key, depth01 }) {
 
     buildPortal();
     buildTorch();
+    // After the torch, not before: the torch bed is the FIRST plain gain feeding the SFX bus and
+    // the test harness finds it by that. The dread growl is the second.
+    buildDread();
     buildDrone();
     // The graph is keyable from here: apply whatever depth the game has already reached. Normally
     // a no-op (`depthLevel` is 0 until the first `levelStart`), but it is what makes a `setDepth`
@@ -239,6 +246,51 @@ export function createGraph({ nodes, now, rng, seed, key, depth01 }) {
     const lfoAmt = keep(nodes.newGain(90));
     connect(lfo, lfoAmt);
     connect(lfoAmt, portalFilter.frequency);
+    startNode(lfo, t);
+  }
+
+  /**
+   * The dread growl (§4.13): the fearful twin of the portal hum, and built the same way — always
+   * running, gain parked at 0, opened by `update()` from `derived.dread`. Where the hum is two saws
+   * an octave above the drone through a filter that opens as the exit nears, this is two saws a
+   * just **fourth below** the drone (3:4 — like the hum's 2:1, a simple ratio, so the two sustained
+   * lows fuse rather than beat as mud) plus a square an octave up so there is something above
+   * 80 Hz for a laptop speaker to play, through a low-pass that opens as the Gorger nears.
+   *
+   * What makes it a growl and not a second drone is the **roughness**: an LFO at ~5.5 Hz
+   * amplitude-modulates the mix. Below ~20 Hz the ear hears AM as flutter rather than as pitch,
+   * and flutter on a sub-bass tone is, more or less, the definition of an animal.
+   *
+   * Un-panned on purpose. The Gorger's wake, wind-up and feeding cues are panned — those are
+   * events, and they happen somewhere. The dread is a state: it says "near", not "there".
+   */
+  function buildDread() {
+    dreadGain = keep(nodes.newGain(0));
+    dreadFilter = keep(nodes.newFilter('lowpass', AUDIO.DREAD.cutMin, 2.5));
+    connect(dreadFilter, dreadGain);
+    connect(dreadGain, sfxBus);
+    const mix = keep(nodes.newGain(1 - AUDIO.DREAD.rough));
+    connect(mix, dreadFilter);
+
+    const t = now();
+    const base = AUDIO.MUSIC.droneHz * AUDIO.DREAD.hzRatio; // 41.25 Hz at level 1; follows the key
+    const a = keyed(keep(nodes.newOsc('sawtooth', base)), base);
+    const b = keyed(keep(nodes.newOsc('sawtooth', base * 1.011)), base * 1.011); // beats at ~0.45 Hz
+    const c = keyed(keep(nodes.newOsc('square', base * 2)), base * 2);
+    const cAmt = keep(nodes.newGain(0.4));
+    connect(a, mix);
+    connect(b, mix);
+    connect(c, cAmt);
+    connect(cAmt, mix);
+    startNode(a, t);
+    startNode(b, t);
+    startNode(c, t);
+
+    // The roughness: mix gain = (1 - rough) ± rough, i.e. it swings between 1 - 2·rough and 1.
+    const lfo = keep(nodes.newOsc('sine', AUDIO.DREAD.roughHz));
+    const lfoAmt = keep(nodes.newGain(AUDIO.DREAD.rough));
+    connect(lfo, lfoAmt);
+    connect(lfoAmt, mix.gain);
     startNode(lfo, t);
   }
 
@@ -412,6 +464,12 @@ export function createGraph({ nodes, now, rng, seed, key, depth01 }) {
     },
     get torchGain() {
       return torchGain;
+    },
+    get dreadGain() {
+      return dreadGain;
+    },
+    get dreadFilter() {
+      return dreadFilter;
     },
   };
   return graph;

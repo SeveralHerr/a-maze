@@ -74,6 +74,47 @@ export const AUDIO = Object.freeze({
   HEART: Object.freeze({ slow: 1.15, fast: 0.44, split: 0.26, lowFraction: 0.35 }),
   /** Portal hum: gain and filter cutoff at `nearExit` 0 → 1, and how far it pans off-centre. */
   PORTAL: Object.freeze({ gain: 0.21, cutMin: 170, cutMax: 1500, pan: 0.8 }),
+  /**
+   * The dread (§4.13): the fearful twin of the portal hum, riding `derived.dread` (0..1, the nearest
+   * living Gorger's proximity, awake or not). Two halves: a sub-bass **growl** that is always
+   * running with its gain parked at 0 (`gain` at dread 1, low-pass `cutMin` → `cutMax` as it nears,
+   * amplitude-modulated at `roughHz` by `rough` — the roughness is what makes a low saw a growl
+   * instead of a drone), and a **heartbeat** scheduled over it from `bpmMin` to `bpmMax`
+   * (`beatMin`/`beatMax` thud amplitude, `split` the lub-dub gap as a fraction of the period).
+   * `floor` is the dread below which no beat is scheduled: the growl fades in from nothing, but a
+   * heart either beats or it does not. `hzRatio` is the growl's fundamental against the music
+   * drone — 3:4, a just fourth below, so the two sustained lows fuse instead of beating as mud
+   * (the portal hum's 2:1 is there for the same reason; see `graph.js`).
+   */
+  DREAD: Object.freeze({
+    gain: 0.3,
+    cutMin: 90,
+    cutMax: 260,
+    hzRatio: 0.75,
+    roughHz: 5.5,
+    rough: 0.35,
+    bpmMin: 50,
+    bpmMax: 110,
+    beatMin: 0.12,
+    beatMax: 0.36,
+    split: 0.28,
+    floor: 0.02,
+  }),
+  /**
+   * The Gorger feeding (§4.13 `predation`): tiles at which the cue has fallen to its quietest, and
+   * the fraction of its full level it keeps there. Never 0 — it is *meant* to be heard from the far
+   * side of the floor. Not a mirror of a gameplay constant: being a few tiles out changes how
+   * loud a distant crunch is, not whether the player hears it.
+   */
+  PREDATION: Object.freeze({ range: 24, floor: 0.3 }),
+  /**
+   * A wall coming down (§4.13 `wallBreak`): rumble length (seconds), rumble level and how many
+   * pieces of debris skitter to rest. A secret seal is bigger in every dimension.
+   */
+  BREAK: Object.freeze({
+    plain: Object.freeze({ rumble: 0.75, amp: 0.26, debris: 5 }),
+    secret: Object.freeze({ rumble: 1.3, amp: 0.36, debris: 7 }),
+  }),
   /** Torch fire bed: constant hiss level and the gap between crackle pops, seconds. */
   TORCH: Object.freeze({ bed: 0.016, gapMin: 0.07, gapMax: 0.5 }),
   /**
@@ -135,7 +176,7 @@ export const AUDIO = Object.freeze({
    */
   MAP: Object.freeze({ crackles: 4, chimeAt: 0.2, minGap: 0.5 }),
   /** Smoothing time constants for the continuously-driven parameters. */
-  TC: Object.freeze({ mix: 0.05, portal: 0.14, music: 0.6, key: 0.45 }),
+  TC: Object.freeze({ mix: 0.05, portal: 0.14, music: 0.6, key: 0.45, dread: 0.35 }),
 });
 
 /** One octave of the minor pentatonic, in semitones. Degrees above 4 wrap into higher octaves. */

@@ -948,6 +948,49 @@ const UNLOCK_ART = Object.freeze({
 });
 
 /**
+ * The pickaxe (§4.13), at the unlock icons' 9×9 so its HUD chip is the chalk chip's twin: a steel
+ * head arcing along the top and down the right, a timber handle on the diagonal under it, the same
+ * one-pixel void outline as every other glyph here. Steel is the **stone** ramp — the palette's
+ * only cool greys; the iron ramp is a sconce in shadow and tops out darker than a panel's bevel.
+ * Palette: 1 void, 2 steel shade, 3 steel, 4 glint, 5 wood, 6 wood hilite.
+ */
+const PICK_ART = compileArt(
+  [
+    '..1111...',
+    '.123441..',
+    '12111341.',
+    '.1..16331',
+    '...151131',
+    '..161.121',
+    '.151..121',
+    '151....1.',
+    '.1.......',
+  ],
+  'pick',
+);
+const PICK_PALETTE = Object.freeze([
+  null,
+  COLOR.void,
+  COLOR.stoneBase,
+  COLOR.stoneBright,
+  COLOR.stoneHilite,
+  COLOR.woodBright,
+  COLOR.woodHilite,
+]);
+
+/**
+ * Draw the pickaxe icon (`UNLOCK_ICON` art pixels square).
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {number} x
+ * @param {number} y
+ * @param {number} scale
+ * @returns {void}
+ */
+export function drawPickIcon(ctx, x, y, scale) {
+  drawArt(ctx, PICK_ART, x, y, scale, PICK_PALETTE);
+}
+
+/**
  * @param {string} name
  * @param {ReadonlyArray<string|null>} palette
  * @param {string[]} rows

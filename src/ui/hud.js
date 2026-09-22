@@ -64,6 +64,7 @@ import {
   drawGemIcon,
   drawOilIcon,
   drawPanel,
+  drawPickIcon,
   drawTorchIcon,
   drawUnlockIcon,
   drawWell,
@@ -94,6 +95,7 @@ export {
   drawGemIcon,
   drawOilIcon,
   drawPanel,
+  drawPickIcon,
   drawPortalIcon,
   drawTorchIcon,
   drawUnlockIcon,
@@ -577,6 +579,25 @@ const LOW_OIL_LABEL = 'LOW OIL';
 const LOW_SHORT_LABEL = 'LOW';
 
 /**
+ * The gauge's label while a Pilferer is carrying the torch (§4.13, `run.torchStolen`).
+ *
+ * The slot it goes in is the `OIL` label's — what is left of the bar's width beside the clock — and
+ * that slot is small everywhere: 58 UI px at 1280×720, where `TORCH STOLEN` is 140. So the ladder
+ * is measured, rung by rung, against the bar (see `drawStolenLabel`): the long form, then the short
+ * one, at the clock's size; then both again a size down, and so on to size 1. Only when nothing at
+ * all fits beside the clock (a phone at dpr 3, whose bar has no room for `OIL` either) does the
+ * **clock** give way rather than the word — the bar above it is still showing the real fuel
+ * draining, and "your torch is gone" outranks "you have 1:16 of it".
+ */
+const STOLEN_LABEL = 'TORCH STOLEN';
+
+/** {@link STOLEN_LABEL} on a bar too narrow for it. */
+const STOLEN_SHORT_LABEL = 'STOLEN';
+
+/** The pickaxe key, shown on the PICK chip on a mouse layout (`bindings.js`: `'dig'` is `KeyR`). */
+const PICK_KEY_HINT = 'R';
+
+/**
  * The one-time explanation of the fuel mechanic, raised shortly after the first level of a session
  * starts. Title case like the other notices (`'No Map - Find the Scroll'` in `src/main.js`).
  */
@@ -726,10 +747,11 @@ function intWidth(n, size) {
  * @property {(on:boolean) => void} setTouchLayout  tell the HUD the on-screen thumb deck is live
  *   (§4.12). main.js passes `input.isTouch`, exactly as it does for `setAttackButton`. It moves the
  *   corner map to the top right in BOTH modes, because the bottom right belongs to the deck.
- * @property {() => {cornerMap:Rect|null, attack:Rect|null, mapLegend:Rect|null}} rects
+ * @property {() => {cornerMap:Rect|null, attack:Rect|null, mapLegend:Rect|null, chalkChip:Rect|null, pickChip:Rect|null}} rects
  *   Where the HUD widgets a touch control could collide with were drawn last frame, in CLIENT
  *   coordinates (so they compare directly against `getBoundingClientRect()`), or null each when the
  *   widget was not drawn. For `tools/shot-ui.mjs`, which gates that nothing overlaps (§4.12).
+ *   `chalkChip` and `pickChip` (§4.13) are the two consumable chips at the foot of the world band.
  * @property {(bearing:number) => void} hurtFrom  note the direction a blow came from, in radians
  *   relative to the player's facing, for the directional damage wedge (§4.11)
  * @property {(clientX:number, clientY:number) => boolean} hitAuto  true when a pointer at these
@@ -868,6 +890,13 @@ export function createHud(overlayCanvas, options) {
   const attackRect = new Float64Array(4);
   /** Pointer mapping scratch for `hitAttack`. */
   const attackPtr = new Float64Array(2);
+  /** Where the ATTACK plaque goes THIS frame (`layoutAttack`), known before it is drawn; w 0 = not drawn. */
+  const attackBox = new Float64Array(4);
+  /** The chip row's cursor: where the next chip goes (`placeChip`). Whole UI pixels. */
+  const chipAt = new Int32Array(2);
+  /** The chalk chip's and the PICK chip's rectangles (§4.13), same convention as `autoRect`. */
+  const chalkRect = new Float64Array(4);
+  const pickRect = new Float64Array(4);
   /** Whether the ATTACK button may be drawn (main.js suppresses it on touch, where the deck owns it). */
   let attackButtonEnabled = true;
   /**
@@ -907,6 +936,9 @@ export function createHud(overlayCanvas, options) {
   const depthText = createTextMemo((lv) => formatDepth(lv));
   const sizeText = createTextMemo((c, r) => formatLabyrinth(c, r));
   const chalkText = createTextMemo((n) => '×' + n);
+  // Its own memo, not the chalk chip's: two counts through one single-entry memo would rebuild both
+  // strings every frame that both chips are up.
+  const pickText = createTextMemo((n) => '×' + n);
   const healthText = createTextMemo((hp, max) => hp + '/' + max);
 
   /** @type {Pop[]} */
@@ -1123,6 +1155,12 @@ export function createHud(overlayCanvas, options) {
       lastLevel = state.level;
       lastGems = run.gems;
       lastFuel = run.fuel;
+      // …and the SCORE, which is adopted rather than popped. Between floors this changes nothing
+      // (the score carries across, so the delta is zero anyway), but the first frame of a
+      // **continued run** (§4.10) has `lastScore` still at 0 against a restored score of six
+      // figures, and popped "+193,740" across the middle of the screen. Found by
+      // `hud-deep.test.mjs`'s geometry audit, which saw the pop overprinting the chip row.
+      lastScore = run.score;
       anim.fuelShown = run.fuelMax > 0 ? clamp01(run.fuel / run.fuelMax) : 0;
       anim.intro = 0;
       anim.refillFlare = 0;
@@ -1206,6 +1244,8 @@ export function createHud(overlayCanvas, options) {
     // too").
     autoRect[2] = 0;
     attackRect[2] = 0;
+    chalkRect[2] = 0;
+    pickRect[2] = 0;
     mapView.clearRects();
     const ctx = surface.beginFrame();
     if (ctx === null || state === null || typeof state !== 'object') return;
@@ -1502,6 +1542,9 @@ export function createHud(overlayCanvas, options) {
     const panelH = fuelPanelH;
 
     const low = anim.fuelShown <= LOW_FUEL_FRACTION;
+    // A Pilferer is carrying the torch (§4.13). The bar and the clock go on telling the truth — the
+    // oil is still burning, somewhere else — but the panel says whose hands it is in.
+    const stolen = state.run.torchStolen === true;
     const flare = reduced ? 0 : anim.refillFlare;
     // The flame flickers on its own cycle; when the tank is low it stutters, which is the first
     // cue the player gets that the next flask has become urgent.
@@ -1517,7 +1560,14 @@ export function createHud(overlayCanvas, options) {
     drawPanel(ctx, pad, pad, panelW, panelH, u, panelOpts);
     // Alarm and flare both live on the panel edge, where they are visible in peripheral vision:
     // the player is looking down a corridor, not at the gauge.
-    if (low && !reduced) {
+    if (stolen) {
+      // A cold pulse, not the low-oil alarm's red: a different thing is wrong, and the two can be
+      // true at once (the bar's own segments go on carrying "low"). Faster than the alarm, because
+      // this one can be fixed by running. Reduced motion keeps the frame lit and holds it still.
+      const pulse = reduced ? 0.6 : 0.3 + 0.7 * (0.5 + 0.5 * Math.sin(anim.clock * 9));
+      ctx.fillStyle = withAlphaStep(COLOR.stoneHilite, (pulse * 0.85 * 64) | 0);
+      strokeRect(ctx, pad, pad, panelW, panelH, Math.max(1, border >> 1));
+    } else if (low && !reduced) {
       const pulse = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(anim.clock * 6));
       ctx.fillStyle = withAlphaStep(COLOR.alarm, (pulse * 0.7 * 64) | 0);
       strokeRect(ctx, pad, pad, panelW, panelH, Math.max(1, border >> 1));
@@ -1532,7 +1582,8 @@ export function createHud(overlayCanvas, options) {
     const iconY = top + ((fuelContentH - iconH) >> 1);
     // A refill relights the torch: the icon goes to full strength for the length of the flare
     // however low the tank was, which is the reward for the pickup.
-    drawTorchIcon(ctx, iconX, iconY, fuelIconScale, frame, low && flare < 0.2 ? 0.3 : 1);
+    // Stolen: the handle with no flame on it at all — the one wordless cue that fits every layout.
+    drawTorchIcon(ctx, iconX, iconY, fuelIconScale, frame, stolen ? 0 : low && flare < 0.2 ? 0.3 : 1);
 
     // Bar well.
     const barX = iconX + iconW + 3 * u;
@@ -1608,6 +1659,10 @@ export function createHud(overlayCanvas, options) {
     const size = fuelTextSize;
     // Keyed on whole seconds, the resolution `formatTime` prints at.
     const timeText = fuelText(Math.floor(run.fuel));
+    if (stolen) {
+      drawStolenLabel(ctx, timeText, barX, barW, textY, size, u);
+      return;
+    }
     drawAt(ctx, timeText, barX + barW, textY, 'hud', size, low ? 'hudAlarm' : flare > 0 ? 'hudBright' : 'hudDim', 'right');
     const refuels = refuelsOf(state);
     // "OIL" until the first flask, then "OIL ×N" — the flasks drunk this level — and "LOW OIL" when
@@ -1640,6 +1695,48 @@ export function createHud(overlayCanvas, options) {
       drawOilIcon(ctx, barX, flaskY, s);
       break;
     }
+  }
+
+  /**
+   * The gauge's text row while the torch is stolen (§4.13): `TORCH STOLEN` — or the closest thing
+   * to it that fits — in the `OIL` label's slot, with the clock still running beside it.
+   *
+   * Every width here is the bar's, which `layoutTopRow` fixes by arithmetic on the surface: nothing
+   * is a `min-`, so what fits is a fact about the viewport and the test can compute it too.
+   * A smaller label is bottom-aligned on the clock's baseline, so a mixed row still reads as a row.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {string} timeText the clock, already formatted
+   * @param {number} barX @param {number} barW @param {number} textY
+   * @param {number} size the clock's text scale
+   * @param {number} u
+   * @returns {void}
+   */
+  function drawStolenLabel(ctx, timeText, barX, barW, textY, size, u) {
+    const room = barW - measureAt(timeText, 'hud', size);
+    for (let s = size; s >= 1; s--) {
+      // The same clear space the OIL label keeps: two blank glyphs of the text beside the clock.
+      const slot = room - Math.max(3 * u, 2 * HUD_ADVANCE * s);
+      const label =
+        measureAt(STOLEN_LABEL, 'hud', s) <= slot
+          ? STOLEN_LABEL
+          : measureAt(STOLEN_SHORT_LABEL, 'hud', s) <= slot
+            ? STOLEN_SHORT_LABEL
+            : '';
+      if (label === '') continue;
+      drawAt(ctx, timeText, barX + barW, textY, 'hud', size, 'hudAlarm', 'right');
+      drawAt(ctx, label, barX, textY + HUD_CAP_ROWS * (size - s), 'hud', s, 'hudAlarm');
+      return;
+    }
+    // Nothing fits beside the clock: the word takes the row, at the largest size the bar holds.
+    for (let s = size; s >= 1; s--) {
+      if (measureAt(STOLEN_SHORT_LABEL, 'hud', s) > barW) continue;
+      const label = measureAt(STOLEN_LABEL, 'hud', s) <= barW ? STOLEN_LABEL : STOLEN_SHORT_LABEL;
+      drawAt(ctx, label, barX, textY + HUD_CAP_ROWS * (size - s), 'hud', s, 'hudAlarm');
+      return;
+    }
+    // A bar too narrow for six glyphs at size 1 (nothing shipped): the clock stays, and the dark
+    // torch icon and the pulsing frame carry it.
+    drawAt(ctx, timeText, barX + barW, textY, 'hud', size, 'hudAlarm', 'right');
   }
 
   /**
@@ -1780,6 +1877,14 @@ export function createHud(overlayCanvas, options) {
    * the nearer the unfound map scroll is. Nothing is drawn for a player without those unlocks, so the
    * first-floor HUD is exactly the one it always was.
    *
+   * The Deep wave (§4.13) adds the **PICK ×n** chip, the chalk chip's twin: the pickaxes carried,
+   * straight after the chalk (the two things the player *spends* sit together; the Scroll Sense
+   * plaque, which is only read, follows them). It is up while `run.picks > 0` and owes nothing to
+   * the perks, so a run with no unlocks still sees it; Classic Descent never holds a pick, so
+   * nothing changes there. On a mouse layout it carries its key (`R`), dim, the way the AUTO hint
+   * carries `O`; on touch the deck's own PICK button is the control, so the chip is a readout only.
+   * A chip that would run off the band's right edge wraps onto a row of its own above the others.
+   *
    * In the world band rather than the top row: the top row is full on a phone, and a thumb on the
    * virtual stick sits below the band, not over its corner.
    * @param {CanvasRenderingContext2D} ctx
@@ -1790,17 +1895,21 @@ export function createHud(overlayCanvas, options) {
    */
   function drawPerkChips(ctx, state, m, reduced) {
     const perks = /** @type {any} */ (state).perks;
-    if (!perks) return;
     const run = state.run;
-    const showChalk = perks.chalk > 0;
-    const showSense = perks.scrollSense > 0 && run.mapFound === false;
-    if (!showChalk && !showSense) return;
+    const showChalk = !!perks && perks.chalk > 0;
+    const showSense = !!perks && perks.scrollSense > 0 && run.mapFound === false;
+    // `> 0` is false for a missing field, NaN and a negative alike: an older state has no chip.
+    const picks = run.picks > 0 ? run.picks | 0 : 0;
+    if (!showChalk && !showSense && picks === 0) return;
     const u = m.u;
     const size = m.narrow ? Math.max(1, u - 1) : u;
     const iconW = UNLOCK_ICON * size;
     const chipH = 2 * insetY + Math.max(iconW, heightAt('hud', size));
-    const y = m.viewY + m.viewH - 3 * u - chipH;
-    let x = m.viewX + 3 * u;
+    layoutAttack(state, m);
+    chipAt[0] = m.viewX + 3 * u;
+    chipAt[1] = m.viewY + m.viewH - 3 * u - chipH;
+    let x = 0;
+    let y = 0;
     panelOpts.frame = 'stone';
     panelOpts.border = border;
     panelOpts.rivets = false;
@@ -1808,16 +1917,47 @@ export function createHud(overlayCanvas, options) {
       const charges = run.chalk > 0 ? run.chalk | 0 : 0;
       const text = chalkText(charges);
       const w = 2 * insetX + iconW + 2 * u + measureAt(text, 'hud', size);
+      placeChip(w, chipH, m);
+      x = chipAt[0] - w - 2 * u;
+      y = chipAt[1];
       drawPanel(ctx, x, y, w, chipH, u, panelOpts);
       drawUnlockIcon(ctx, 'chalk', x + insetX, y + ((chipH - iconW) >> 1), size);
       drawAt(ctx, text, x + insetX + iconW + 2 * u, y + (chipH >> 1), 'hud', size, charges > 0 ? 'hudBright' : 'hudDim', 'left', 'middle');
-      x += w + 2 * u;
+      chalkRect[0] = x;
+      chalkRect[1] = y;
+      chalkRect[2] = w;
+      chalkRect[3] = chipH;
+    }
+    if (picks > 0) {
+      const text = pickText(picks);
+      const hint = !touchLayout;
+      const hintSize = Math.max(1, size - 1);
+      const w =
+        2 * insetX + iconW + 2 * u + measureAt(text, 'hud', size) +
+        (hint ? 3 * u + measureAt(PICK_KEY_HINT, 'hud', hintSize) : 0);
+      placeChip(w, chipH, m);
+      x = chipAt[0] - w - 2 * u;
+      y = chipAt[1];
+      drawPanel(ctx, x, y, w, chipH, u, panelOpts);
+      drawPickIcon(ctx, x + insetX, y + ((chipH - iconW) >> 1), size);
+      const textX = x + insetX + iconW + 2 * u;
+      drawAt(ctx, text, textX, y + (chipH >> 1), 'hud', size, 'hudBright', 'left', 'middle');
+      if (hint) {
+        drawAt(ctx, PICK_KEY_HINT, x + w - insetX, y + (chipH >> 1), 'hud', hintSize, 'hudDim', 'right', 'middle');
+      }
+      pickRect[0] = x;
+      pickRect[1] = y;
+      pickRect[2] = w;
+      pickRect[3] = chipH;
     }
     if (showSense) {
       // 0 out of range → 64 standing on it. Integer 64ths throughout (see `drawBanner`).
       const sense = /** @type {any} */ (state.derived).scrollSense;
       const near64 = Number.isFinite(sense) ? Math.max(0, Math.min(64, (sense * 64) | 0)) : 0;
       const w = 2 * insetX + iconW;
+      placeChip(w, chipH, m);
+      x = chipAt[0] - w - 2 * u;
+      y = chipAt[1];
       drawPanel(ctx, x, y, w, chipH, u, panelOpts);
       const beat64 = reduced ? 64 : (32 + 32 * Math.sin(anim.clock * (2 + (near64 * 9) / 64))) | 0;
       const glow64 = (near64 * beat64) >> 6;
@@ -1831,6 +1971,39 @@ export function createHud(overlayCanvas, options) {
         strokeRect(ctx, x, y, w, chipH, Math.max(1, border >> 1));
       }
     }
+  }
+
+  /**
+   * Claim the next slot in the chip row for a chip `w` wide, advancing the cursor (`chipAt`) past
+   * it. The chip's own position is `chipAt[0] - w - 2u, chipAt[1]` afterwards.
+   *
+   * Two rules, both of which only ever move a chip **up**, because below the band is the thumb deck:
+   * - a chip that would run off the band's right edge starts a new row above the current one;
+   * - a row that would touch the ATTACK plaque (`attackBox`, this frame's) is lifted clear above it.
+   *   That is a narrow view with a mouse — a slim desktop window — where the centred plaque and the
+   *   chips share one strip; on a wide view the chips never reach it, and on touch it is not drawn.
+   * @param {number} w
+   * @param {number} chipH
+   * @param {SurfaceMetrics} m
+   * @returns {void}
+   */
+  function placeChip(w, chipH, m) {
+    const u = m.u;
+    const left = m.viewX + 3 * u;
+    if (chipAt[0] > left && chipAt[0] + w > m.viewX + m.viewW - 3 * u) {
+      chipAt[0] = left;
+      chipAt[1] -= chipH + 2 * u;
+    }
+    if (
+      attackBox[2] > 0 &&
+      chipAt[0] < attackBox[0] + attackBox[2] + 2 * u &&
+      chipAt[0] + w > attackBox[0] - 2 * u &&
+      chipAt[1] < attackBox[1] + attackBox[3] + 2 * u &&
+      chipAt[1] + chipH > attackBox[1] - 2 * u
+    ) {
+      chipAt[1] = attackBox[1] - 2 * u - chipH;
+    }
+    chipAt[0] += w + 2 * u;
   }
 
   /**
@@ -2036,18 +2209,15 @@ export function createHud(overlayCanvas, options) {
    * @returns {void}
    */
   function drawAttackButton(ctx, state, m, reduced) {
-    if (!attackButtonEnabled || !isCombat(state) || state.phase !== 'playing') return;
+    if (!layoutAttack(state, m)) return;
     const u = m.u;
     const size = m.narrow ? Math.max(1, u - 1) : u;
     const atk = /** @type {any} */ (state).attack;
     const swinging = atk !== undefined && atk !== null && atk.st !== 0;
-    const padX = insetX + 2 * u;
-    const chipH = 2 * insetY + 3 * u + heightAt('hud', size);
-    const w = 2 * padX + measureAt(ATTACK_TEXT, 'hud', size);
-    const x = m.viewX + ((m.viewW - w) >> 1);
-    // Lifted a further `ATTACK_LIFT` units off the bottom edge, so it clears the sword's guard and
-    // the touch bar underneath it on a phone.
-    const y = m.viewY + m.viewH - (3 + ATTACK_LIFT) * u - chipH;
+    const x = attackBox[0];
+    const y = attackBox[1];
+    const w = attackBox[2];
+    const chipH = attackBox[3];
     panelOpts.frame = 'stone';
     panelOpts.border = border;
     panelOpts.rivets = false;
@@ -2067,6 +2237,34 @@ export function createHud(overlayCanvas, options) {
     attackRect[1] = y;
     attackRect[2] = w;
     attackRect[3] = chipH;
+  }
+
+  /**
+   * Where the ATTACK plaque goes this frame, into `attackBox` — without drawing it.
+   *
+   * Split out of `drawAttackButton` because the chips at the foot of the band are drawn BEFORE the
+   * plaque and have to keep clear of it: on a narrow view with a mouse (a slim desktop window) the
+   * centred plaque and the chip row share the same strip, and the chalk chip used to sit under it.
+   * One definition of the box, read by both, so the two cannot disagree about where it is.
+   * @param {GameState} state
+   * @param {SurfaceMetrics} m
+   * @returns {boolean} false when the plaque is not drawn this frame (`attackBox` is then zeroed)
+   */
+  function layoutAttack(state, m) {
+    attackBox[2] = 0;
+    if (!attackButtonEnabled || !isCombat(state) || state.phase !== 'playing') return false;
+    const u = m.u;
+    const size = m.narrow ? Math.max(1, u - 1) : u;
+    const padX = insetX + 2 * u;
+    const chipH = 2 * insetY + 3 * u + heightAt('hud', size);
+    const w = 2 * padX + measureAt(ATTACK_TEXT, 'hud', size);
+    attackBox[0] = m.viewX + ((m.viewW - w) >> 1);
+    // Lifted a further `ATTACK_LIFT` units off the bottom edge, so it clears the sword's guard and
+    // the touch bar underneath it on a phone.
+    attackBox[1] = m.viewY + m.viewH - (3 + ATTACK_LIFT) * u - chipH;
+    attackBox[2] = w;
+    attackBox[3] = chipH;
+    return true;
   }
 
   /**
@@ -2112,12 +2310,16 @@ export function createHud(overlayCanvas, options) {
   /**
    * Where the HUD widgets a touch control could land on top of were drawn last frame, in client
    * coordinates (§4.12). See the `rects` entry on {@link Hud}.
-   * @returns {{cornerMap:Rect|null, attack:Rect|null, mapLegend:Rect|null}}
+   * @returns {{cornerMap:Rect|null, attack:Rect|null, mapLegend:Rect|null, chalkChip:Rect|null, pickChip:Rect|null}}
    */
   function rects() {
     return {
       cornerMap: toClientRect(mapView.cornerRect()),
       attack: toClientRect(attackRect),
+      // The two consumable chips at the foot of the world band (§4.13). On a phone the band's foot
+      // is one row above the thumb deck, so they are published for the same gate as the rest.
+      chalkChip: toClientRect(chalkRect),
+      pickChip: toClientRect(pickRect),
       // The full map's legend. It is only ever drawn in FULL, so it is null on every other frame —
       // and it is here because it lives on the bottom edge, which on a phone belongs to the thumb
       // deck (§4.12). `tools/shot-ui.mjs` intersects every key this object carries, so publishing

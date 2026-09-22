@@ -131,6 +131,7 @@ export function createEventRouter({
           // passing itself off as a gem (a kind-less pickup keeps the old gem default).
           if (e.kind === 'oil') cues.playOil(pan);
           else if (e.kind === 'map') cues.playMap(pan);
+          else if (e.kind === 'pick') cues.playPick(pan);
           else if (e.kind === 'gem' || e.kind === undefined) cues.playGem(pan);
         }
         break;
@@ -179,20 +180,43 @@ export function createEventRouter({
         break;
       case 'enemyHit':
         if (!muted) {
-          cues.playEnemyHit(e.kind === 'wraith' ? 'wraith' : 'crawler', e.killed === true, pickupPan(e.x, e.y, state));
+          // The kind goes through as it arrived: the cue owns a kind-keyed table and voices one it
+          // has never heard of as a crawler (§4.13 added two; the next wave will add another).
+          cues.playEnemyHit(String(e.kind), e.killed === true, pickupPan(e.x, e.y, state));
         }
         break;
       case 'playerHit':
-        if (!muted) cues.playPlayerHit(pickupPan(e.x, e.y, state));
+        // `kind` may be `'spikes'` (§4.13): a wall, not a creature — same hurt, plus the steel.
+        if (!muted) cues.playPlayerHit(pickupPan(e.x, e.y, state), e.kind === 'spikes');
         break;
       case 'enemyWake':
-        if (!muted) {
-          cues.playWake(e.kind === 'wraith' ? 'wraith' : 'crawler', pickupPan(e.x, e.y, state));
-        }
+        if (!muted) cues.playWake(String(e.kind), pickupPan(e.x, e.y, state));
         break;
       case 'enemyWind':
+        if (!muted) cues.playWind(String(e.kind), pickupPan(e.x, e.y, state));
+        break;
+      // The Deep wave (§4.13).
+      case 'wallHit':
+        if (!muted) cues.playWallHit(pickupPan(e.x, e.y, state));
+        break;
+      case 'wallBreak':
+        if (!muted) cues.playWallBreak(e.secret === true, pickupPan(e.x, e.y, state));
+        break;
+      case 'dig':
+        // A dig that worked is voiced by the `wallBreak` that follows it in the same step.
+        if (!muted && e.ok !== true) cues.playDigDeny();
+        break;
+      case 'torchStolen':
+        if (!muted) cues.playTorchStolen(pickupPan(e.x, e.y, state));
+        break;
+      case 'torchBack':
+        if (!muted) cues.playTorchBack(pickupPan(e.x, e.y, state));
+        break;
+      case 'predation':
+        // The one event meant to be heard from far away, so it is the one that is also attenuated
+        // by distance rather than only panned.
         if (!muted) {
-          cues.playWind(e.kind === 'wraith' ? 'wraith' : 'crawler', pickupPan(e.x, e.y, state));
+          cues.playPredation(pickupPan(e.x, e.y, state), nearness(e.x, e.y, state, AUDIO.PREDATION.range));
         }
         break;
       case 'unlock':
@@ -241,6 +265,24 @@ export function createEventRouter({
     const dy = y - p.y;
     if (dx === 0 && dy === 0) return 0; // standing exactly on it: no bearing to speak of
     return clamp(Math.sin(Math.atan2(dy, dx) - p.angle) * 0.6, -1, 1);
+  }
+
+  /**
+   * How close a world position is to the player, as 1 (on top of them) → 0 (at or beyond `range`
+   * tiles). Straight-line, through walls, like the pan: a sound's loudness says "how far", never
+   * "which corridor". An unusable position or player reads as 0.5 — audible, and claiming nothing.
+   * @param {number} x @param {number} y
+   * @param {GameState|null|undefined} state
+   * @param {number} range tiles at which the sound has fallen to its floor
+   * @returns {number} 0..1
+   */
+  function nearness(x, y, state, range) {
+    const p = state && typeof state === 'object' ? state.player : null;
+    if (!p || !Number.isFinite(x) || !Number.isFinite(y)) return 0.5;
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return 0.5;
+    const dx = x - p.x;
+    const dy = y - p.y;
+    return 1 - clamp01(Math.sqrt(dx * dx + dy * dy) / range);
   }
 
   /**

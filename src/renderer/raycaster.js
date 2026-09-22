@@ -69,13 +69,14 @@ import {
   CHALK_VARIANTS,
   createTextures,
   MAP_FLOOR_ROW,
+  PICK_FLOOR_ROW,
   SIZE as TEX,
   TORCH_FRAMES,
   TORCH_YAW_MAX,
 } from './textures.js';
 import { createParticles, PARTICLE, PARTICLE_COLORS } from './particles.js';
 import { createSpriteIndex } from './sprite-index.js';
-import { ENEMY_ART, ENEMY_FRAMES, ENEMY_POSE, SWORD_TIPS, enemyFrameIndex } from './enemies.js';
+import { CREATURE_KINDS, ENEMY_ART, ENEMY_FRAMES, ENEMY_POSE, FLAME_ART, SWORD_TIPS, enemyFrameIndex } from './enemies.js';
 
 // ─── Tunables ──────────────────────────────────────────────────────────────────────────────────
 
@@ -586,6 +587,9 @@ const MAP_SPRITE_SCALE = 0.5;
  * `(MAP_FLOOR_ROW + 1 - 32) / 64` of the sprite below it.
  */
 const MAP_SPRITE_VOFF = 0.5 - (MAP_SPRITE_SCALE * (MAP_FLOOR_ROW + 1 - TEX / 2)) / TEX;
+/** The pickaxe (§4.13): the scroll's formula, the pickaxe's floor row. */
+const PICK_SPRITE_SCALE = 0.5;
+const PICK_SPRITE_VOFF = 0.5 - (PICK_SPRITE_SCALE * (PICK_FLOOR_ROW + 1 - TEX / 2)) / TEX;
 
 /**
  * Light multiplier for the scroll. Gems get 1.25 and flasks 1.1 so they pop out of the gloom; the
@@ -689,6 +693,7 @@ const EMPTY_ITEMS = /** @type {import('../core/types.js').Item[]} */ ([]);
 const EMPTY_TORCHES = /** @type {import('../core/types.js').Torch[]} */ ([]);
 /** Handed to the enemy pass while no level is loaded, or in Classic Descent. Never reallocated. */
 const EMPTY_ENEMIES = /** @type {any[]} */ ([]);
+const EMPTY_BREAKS = /** @type {number[]} */ ([]);
 
 /**
  * Yaw views a creature's art carries, mirrored from `enemies.js` so the frame arithmetic below is a
@@ -704,18 +709,42 @@ const ENEMY_VIEWS_LOCAL = 6;
 const ENEMY_FADE_FROM = 6;
 const ENEMY_FADE_DEPTH = 0.62;
 
-/** Seconds a corpse stays on the cobbles before it stops being drawn. Mirrors `COMBAT.CORPSE_SECONDS`. */
+/**
+ * Seconds a killed creature takes to fall and settle. It is NOT how long the body is drawn: remains
+ * stay on the cobbles for the rest of the floor (§4.13), and the simulation stops the corpse timer
+ * at `COMBAT.CORPSE_SECONDS` (1.4), so everything below saturates rather than running away.
+ */
 const CORPSE_FADE = 1.1;
 
 /**
- * Each creature's billboard height in tiles, and the world offset that stands its painted floor row
- * on the actual floor — derived from `ENEMY_ART` with the map scroll's formula (see
- * `MAP_SPRITE_VOFF`), so the art and the placement can never drift apart.
+ * Each creature's billboard height in tiles, the world offset that stands its painted floor row on
+ * the actual floor, and whether it takes the sconces' amber — derived from `ENEMY_ART` with the
+ * map scroll's formula (see `MAP_SPRITE_VOFF`), so the art and the placement can never drift
+ * apart. Kind-keyed tables (§4.13): a fifth creature is a row in `enemies.js` and nothing here.
+ * @type {Readonly<Record<string, {scale:number, vOff:number, warm:boolean}>>}
  */
-const CRAWLER_SPRITE_SCALE = ENEMY_ART.crawler.scale;
-const CRAWLER_SPRITE_VOFF = 0.5 - (CRAWLER_SPRITE_SCALE * (ENEMY_ART.crawler.floorRow + 1 - TEX / 2)) / TEX;
-const WRAITH_SPRITE_SCALE = ENEMY_ART.wraith.scale;
-const WRAITH_SPRITE_VOFF = 0.5 - (WRAITH_SPRITE_SCALE * (ENEMY_ART.wraith.floorRow + 1 - TEX / 2)) / TEX;
+const ENEMY_SPRITE = Object.freeze(
+  Object.fromEntries(
+    CREATURE_KINDS.map((k) => {
+      const art = ENEMY_ART[k];
+      return [k, Object.freeze({ scale: art.scale, vOff: 0.5 - (art.scale * (art.floorRow + 1 - TEX / 2)) / TEX, warm: art.warm })];
+    }),
+  ),
+);
+/** An unknown kind draws as a crawler rather than not at all (the save format's kind 0). */
+const ENEMY_SPRITE_DEFAULT = ENEMY_SPRITE.crawler;
+
+/**
+ * The stolen torch (§4.13): a small emissive flame whose card rests on the Pilferer's raised hands.
+ * Its own floor row is lifted by however high the hands are on the thief's card, in world tiles.
+ */
+const FLAME_SPRITE_SCALE = FLAME_ART.scale;
+const FLAME_SPRITE_VOFF =
+  0.5 -
+  (FLAME_SPRITE_SCALE * (FLAME_ART.footRow + 1 - TEX / 2)) / TEX -
+  (ENEMY_ART.thief.scale * (ENEMY_ART.thief.floorRow - FLAME_ART.carryRow)) / TEX;
+/** How much nearer than its carrier the flame sorts, in squared tiles: in front, never z-fighting. */
+const FLAME_NEARER2 = 0.02;
 
 /** Pixels the held weapon rises and falls with the head bob, and swings across it. */
 const WEAPON_BOB = 5;
@@ -1183,6 +1212,9 @@ export function createRaycaster(canvas, options) {
   let idxMaze = /** @type {any} */ (null);
   let idxItemCount = -1;
   let idxTorchCount = -1;
+  /** The breaks list last synced, and its length (§4.13). */
+  let idxBreaks = /** @type {number[]} */ (EMPTY_BREAKS);
+  let idxBreakCount = -1;
   // Stable readers so `build` never allocates a closure. They read the *indexed* arrays, which are
   // assigned immediately before the build call.
   const readItemX = (/** @type {number} */ i) => idxItems[i].x;
@@ -1369,7 +1401,13 @@ export function createRaycaster(canvas, options) {
     } else if (enemyIndex.count !== 0) {
       enemyIndex.build(0, readEnemyX, readEnemyY, maze.width, maze.height);
     }
+    // A wall broken on this floor (§4.13) changes what light can reach and may have taken a sconce
+    // with it — `view.torches` keeps its identity either way, so the breaks list is what says so.
+    const breaks = /** @type {any} */ (view).breaks;
+    const breakList = Array.isArray(breaks) ? breaks : EMPTY_BREAKS;
+    const broke = breakList !== idxBreaks || breakList.length !== idxBreakCount;
     if (
+      !broke &&
       maze === idxMaze &&
       items === idxItems &&
       torches === idxTorches &&
@@ -1383,6 +1421,8 @@ export function createRaycaster(canvas, options) {
     idxTorches = torches;
     idxItemCount = items.length;
     idxTorchCount = torches.length;
+    idxBreaks = breakList;
+    idxBreakCount = breakList.length;
     itemIndex.build(items.length, readItemX, readItemY, maze.width, maze.height);
     torchIndex.build(torches.length, readTorchX, readTorchY, maze.width, maze.height);
     // Visibility windows belong to a level: forget every bake, and grow the store only past its
@@ -2666,9 +2706,10 @@ export function createRaycaster(canvas, options) {
           const kind = it.kind;
           const isGem = kind === 'gem';
           const isMap = kind === 'map';
+          const isPick = kind === 'pick';
           // An unknown kind is skipped, never drawn as a gem or a flask: a new item type must get
           // its own art here rather than silently borrowing another pickup's look.
-          if (!isGem && !isMap && kind !== 'oil') continue;
+          if (!isGem && !isMap && !isPick && kind !== 'oil') continue;
           const d = Math.sqrt(d2);
           // Gems twinkle: a slow mote drifting off the crystal. In a corridor lit only by a failing
           // torch, that movement is what makes a pickup readable from a distance. Emitted before
@@ -2692,11 +2733,11 @@ export function createRaycaster(canvas, options) {
             }
           }
           if (!inFrustum(dx, dy)) continue;
-          if (isMap) {
-            // The hidden map scroll (§4.8): one still frame lying on the floor. No bob, no spin, no
-            // sparkle, no light gain — it is lit only by what falls on it, and takes the sconce's
-            // amber like the cobbles around it. A texture set without scroll art draws nothing.
-            const mapFrames = textures.map;
+          if (isMap || isPick) {
+            // The hidden map scroll (§4.8) and the pickaxe (§4.13): one still frame lying on the
+            // floor. No bob, no spin, no sparkle, no light gain — lit only by what falls on it, and
+            // taking the sconce's amber like the cobbles around it. A set without the art draws nothing.
+            const mapFrames = isMap ? textures.map : /** @type {any} */ (textures).pick;
             if (!mapFrames || mapFrames.length === 0) continue;
             // `illumFlat` sets `illumWarmFx` as a side effect, so it must run first.
             dbl[D_X] = it.x;
@@ -2709,8 +2750,8 @@ export function createRaycaster(canvas, options) {
               it.x,
               it.y,
               mapFrames[0],
-              MAP_SPRITE_SCALE,
-              MAP_SPRITE_VOFF,
+              isMap ? MAP_SPRITE_SCALE : PICK_SPRITE_SCALE,
+              isMap ? MAP_SPRITE_VOFF : PICK_SPRITE_VOFF,
               mapLvl,
               illumWarmFx,
               d2,
@@ -2838,11 +2879,10 @@ export function createRaycaster(canvas, options) {
         if (d2 > far2) continue;
         const e = list[entries[k]];
         if (e === undefined) continue;
-        const frames = e.kind === 'wraith' ? combat.wraith : combat.crawler;
+        const frames = /** @type {any} */ (combat)[e.kind] || combat.crawler;
         if (!frames || frames.length === 0) continue;
-        // A corpse lies there for `CORPSE_SECONDS` and then stops being drawn at all.
+        // A corpse is drawn for as long as it exists: remains mark where a fight was (§4.13).
         const dead = e.st === 6;
-        if (dead && e.t > CORPSE_FADE) continue;
         if (!inFrustum(dx, dy)) continue;
 
         // Which pose. A creature that is winding up, striking, staggering or dying has its own
@@ -2893,18 +2933,23 @@ export function createRaycaster(canvas, options) {
           const lit = (LEVEL_MAX * (0.55 + 0.45 * hurt)) * FX_ONE;
           if (lvl < lit) lvl = lit;
         }
-        // The wraith is cold by construction: it takes none of the sconce's amber, the way a gem
-        // does not. The crawler takes it like the cobbles do, which is half of what tells them apart.
-        const warm = e.kind === 'wraith' ? 0 : illumWarmFx;
-        // World size and floor line come from the ART (`ENEMY_ART`), not from a literal here: the
-        // vertical offset is derived from the card's floor row with the same formula the map scroll
-        // uses, so moving a creature's origin row cannot leave it hovering or buried.
-        const wraithKind = e.kind === 'wraith';
-        const scale = wraithKind ? WRAITH_SPRITE_SCALE : CRAWLER_SPRITE_SCALE;
-        const vOff = wraithKind ? WRAITH_SPRITE_VOFF : CRAWLER_SPRITE_VOFF;
-        // A dying creature sinks as it fades, so a corpse settles onto the cobbles.
+        // World size, floor line and warmth come from the ART (`ENEMY_SPRITE`, off `ENEMY_ART`),
+        // not from a literal here: the vertical offset is derived from the card's floor row with the
+        // same formula the map scroll uses, so moving a creature's origin row cannot leave it
+        // hovering or buried. A cold kind (the wraith) takes none of the sconce's amber, the way a
+        // gem does not; the others take it like the cobbles do, which is half of what tells them apart.
+        const art = ENEMY_SPRITE[e.kind] || ENEMY_SPRITE_DEFAULT;
+        const warm = art.warm ? illumWarmFx : 0;
+        // A dying creature sinks as it falls, so a corpse settles onto the cobbles — and stays.
         const sink = dead ? Math.min(1, e.t / CORPSE_FADE) * 0.12 : 0;
-        addSprite(e.x, e.y, tex, scale, vOff + sink, lvl, warm, d2, -1, 0);
+        addSprite(e.x, e.y, tex, art.scale, art.vOff + sink, lvl, warm, d2, -1, 0);
+        // The stolen torch (§4.13): a flame over the Pilferer's raised hands, emissive so it reads
+        // from the dark at any range — it is the thing the player is chasing. Sorted a hair nearer
+        // than its carrier so the two never z-fight.
+        if (e.carry === true && !dead && combat.flame && combat.flame.length > 0) {
+          const ff = combat.flame[((time * 9 + e.id) | 0) % combat.flame.length];
+          if (ff) addSprite(e.x, e.y, ff, FLAME_SPRITE_SCALE, FLAME_SPRITE_VOFF, LEVEL_FX_MAX, 0, d2 - FLAME_NEARER2 > 0 ? d2 - FLAME_NEARER2 : 0, -1, 0);
+        }
       }
     }
   }

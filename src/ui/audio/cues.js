@@ -5,8 +5,8 @@
  * One function per thing that can happen in the game, each built from the two primitives in
  * `synth.js` through the bus-bound `sfx()` / `sfxNoise()` handed in below. Nothing here knows about
  * the mixer, the context lifecycle or the event queue: a cue takes what happened and schedules
- * sound for it. The New Descent vocabulary (§4.11) is one mode's own file, `cues-combat.js`, and is
- * spread into the object this returns.
+ * sound for it. The New Descent vocabulary (§4.11) is one mode's own file, `cues-combat.js`, the
+ * Deep wave's (§4.13) is `cues-deep.js`, and both are spread into the object this returns.
  *
  * Two invariants live in this file and nowhere else, because this is where they are actually kept:
  *
@@ -27,6 +27,7 @@
 import { clamp01, lerp } from '../../core/math.js';
 
 import { createCombatCues } from './cues-combat.js';
+import { createDeepCues } from './cues-deep.js';
 import {
   AUDIO,
   BELL_NOTES,
@@ -79,6 +80,11 @@ export function createCues({ now, rng, music, sfx, sfxNoise, setDuck, armHeartbe
   let lastStepAt = -1; //  rate limit so a stuck footstep event storm cannot machine-gun
   let lastMapAt = -Infinity; //  rate limit for the map-scroll cue (see `playMap`)
   let lastUiSoundAt = -1; // ctx time of the last UI blip, whatever path played it
+
+  // The Deep wave (§4.13). Built first because the combat cues look two of their creature voices
+  // and the spiked-wall stab up in it; `kinds` and `spikeStab` are wiring, not vocabulary, so they
+  // are taken out of what gets spread into the public cue set below.
+  const { kinds, spikeStab, ...deepCues } = createDeepCues({ now, rng, music, sfx, sfxNoise });
 
   /**
    * Footstep: a short band-passed grit burst plus a soft low thump for body weight.
@@ -387,7 +393,9 @@ export function createCues({ now, rng, music, sfx, sfxNoise, setDuck, armHeartbe
     playChalkDeny,
     playEmber,
     // New Descent (§4.11) — one mode's vocabulary, in its own file.
-    ...createCombatCues({ now, rng, music, sfx, sfxNoise }),
+    ...createCombatCues({ now, rng, music, sfx, sfxNoise, kinds, spikeStab }),
+    // The Deep wave (§4.13) — likewise.
+    ...deepCues,
     playUnlock,
     playLowFuel,
     playLevelStart,
