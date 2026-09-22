@@ -8,6 +8,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import { createInitialState, reducer } from './game.js';
 import { COMBAT, DEEP, combatParams, deepParams, deepSpawns, enemyStats, levelParams } from './balance.js';
@@ -716,4 +717,50 @@ test('save: broken walls, pickaxes and remains all come back, and the fingerprin
   reducer(u, { type: 'continueRun', save: clean });
   reducer(u, { type: 'levelReady', data: deepLevel(2, seed) });
   for (const i of [0, 1, 2]) assert.notEqual(u.levelData.maze.tiles[i], TILE.FLOOR, 'the border is never opened');
+});
+
+test('ARCHITECTURE.md §4.13 quotes the deep.js signatures this module actually exports', () => {
+  // The drift this catches was real and lived through two waves: §4.13 described
+  // `castWall(state, reach, out)` and `spikedContact(state, blocked)` long after the code took
+  // `(state, reach, maxCells)` and `(state, blocked, sx, sy)`, and it omitted `breakWall`'s
+  // `silent` — the parameter that stops a continued run re-scoring every chamber it already
+  // opened. Nothing read those signatures, so nothing failed. `balance.test.mjs` greps the same
+  // contract for FUEL values; this is the §4.13 half of that job.
+  //
+  // Both sides are DERIVED (CLAUDE.md, contract-derived-gates): the parameter lists come out of
+  // deep.js's own `export function` headers and out of the contract's own backticked call forms,
+  // so a function added to the module is covered the day it is documented. A doc parameter may
+  // carry a trailing `?` to mark it optional; that is spelling, not arity.
+  const src = readFileSync(new URL('./deep.js', import.meta.url), 'utf8');
+  const doc = readFileSync(new URL('../../ARCHITECTURE.md', import.meta.url), 'utf8');
+
+  /** @type {Map<string, string>} name -> the implementation's parameter list */
+  const impl = new Map();
+  for (const m of src.matchAll(/^export function (\w+)\(([^)]*)\)/gm)) impl.set(m[1], m[2].trim());
+  assert.ok(impl.size >= 5, `deep.js should export several functions, found ${impl.size}`);
+
+  let checked = 0;
+  for (const [name, params] of impl) {
+    // Every backticked `name(...)` the contract writes. A name the contract never spells out is
+    // not a failure here — §4.13 is prose, not a header file — but every one it DOES spell out
+    // has to match, and it may not spell the same name two incompatible ways.
+    //
+    // The capture excludes a backtick and a newline, not merely a `)`. §4.13 writes the bare token
+    // digWall( inline in a sentence, and a looser class ran twelve lines downfield to the next `)`
+    // and reported a paragraph of prose as a parameter list — the gate went red on a CLEAN
+    // contract for a reason that had nothing to do with signatures, which is the failure
+    // CLAUDE.md's gate-reads-the-subject names: a measurement over a region returns a number
+    // whatever is in the region. A call form lives inside one code span on one line, so that is
+    // exactly what the pattern may span.
+    const quoted = [...doc.matchAll(new RegExp('`' + name + '\\(([^)`\\n]*)\\)`', 'g'))].map((m) => m[1].trim());
+    for (const q of quoted) {
+      const want = params === '' ? [] : params.split(',').map((p) => p.trim());
+      const got = q === '' ? [] : q.split(',').map((p) => p.trim().replace(/\?$/, ''));
+      assert.deepEqual(got, want, `ARCHITECTURE.md §4.13 says ${name}(${q}) but deep.js takes (${params})`);
+      checked += 1;
+    }
+  }
+  // A floor, not an equality: an extraction that silently matches nothing must fail rather than
+  // pass vacuously, and the count is free to grow as §4.13 documents more of the module.
+  assert.ok(checked >= 4, `expected §4.13 to quote at least 4 deep.js signatures, matched ${checked}`);
 });

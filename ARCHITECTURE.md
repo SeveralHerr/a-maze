@@ -1715,18 +1715,24 @@ population.
   `{type:'torchBack', x, y}`. The torch **keeps burning** while it is gone: the clock does not stop
   because someone else is holding it.
 - **`src/state/deep.js`** (a leaf: imports `maze/constants`, `balance`, `core/math` only) —
-  `castWall(state, reach, out)` is the one DDA "what wall am I looking at" (chalk, dig and the sword
-  share it; chalk's behaviour is pinned by its existing tests), `breakWall(state, tx, ty, by)` turns
+  `castWall(state, reach, maxCells)` is the one DDA "what wall am I looking at" (chalk, dig and the
+  sword share it; chalk's behaviour is pinned by its existing tests) — `maxCells` is the DDA step
+  budget and the answer lands in the module's reused `wallHit` record, not in an out-parameter, so
+  read it straight after the call, `breakWall(state, tx, ty, by, silent?)` turns
   a tile to floor, drops sconces mounted on it, appends the index to `state.breaks` and emits
   `{type:'wallBreak', x, y, tx, ty, by:'sword'|'pick', secret:boolean}` (a seal pays
-  `DEEP.SECRET_SCORE × level`), `strikeWall(state)` is the sword meeting `CRACKED → CRUMBLING →`
+  `DEEP.SECRET_SCORE × level`; `silent` is how `restoreBreaks` replays a save's broken tiles without
+  emitting the events again or paying the secret score a second time — it is not optional polish,
+  it is the reason a continued run does not re-score every chamber it already opened),
+  `strikeWall(state)` is the sword meeting `CRACKED → CRUMBLING →`
   broken (`{type:'wallHit', x, y}` on the first blow), `digWall(state)` spends `run.picks` on any
   non-border wall inside `DEEP.DIG_REACH` (`{type:'dig', ok, why, x, y}` — `why` is `'empty'`,
   `'reach'`, `'edge'` or `'full'` on a refusal, so the notice can say which; `'full'` is the floor
   having already spent its `DEEP.MAX_BREAKS`, and a wall the floor cannot RECORD breaking does not
   break, because the save, the renderer's resync and the map all key on that list), and
-  `spikedContact(state,
-  blocked)` answers whether the wall that just stopped the body is `SPIKED`.
+  `spikedContact(state, blocked, sx, sy)` answers whether the wall that just stopped the body is
+  `SPIKED` — `blocked` is the solver's bitmask (1 = x, 2 = y) and `sx`/`sy` the signs of the motion
+  the wall absorbed, which is what picks the tile one radius further along each blocked axis.
 - **A broken tile wears its rubble.** `wallfx.js` also derives a fourth FLOOR variant from a
   tileset's own `floor[0]` (`deriveRubbleFloor`) — the stone that used to be standing there, lying
   where it fell — and the flats pass picks it for any tile in `state.breaks`. Until it existed, the

@@ -1,6 +1,6 @@
 {
-  "updated": "2026-09-22T06:43:49.000Z",
-  "iteration": 32,
+  "updated": "2026-09-22T07:18:32.709Z",
+  "iteration": 33,
   "passThreshold": 8.5,
   "wave": "deep",
   "waves": {
@@ -787,12 +787,12 @@
       "verdict": "PASS at 8.7 - premium indie release quality, with a real accessibility gap and a dead contracted export holding it back from 9. Driven for real in headless Chrome across six runs: keyboard, pointer lock (engage, Escape -> paused, Enter -> re-lock), free mouse look matching MOUSE_RAD_PER_PX, a fake standard gamepad (deadzones, sticks, d-pad, RT hold, Start/A), a fake NON-standard pad with axis 2 resting at -1 (0.0000 rad of spin - the guard works), and an emulated iPhone 13 (virtual stick, drag-look exact to 4 dp, held ATTACK, zero look leakage, blur clearing the stick). Zero console/page errors in every run. Latency is one to two frames (median 11.8 ms) and the poll path is allocation-free in fact as well as comment. What keeps it off 9: the touch deck's careful ARIA is dead because index.html:51 hides #touch from the accessibility tree and the module's own test cannot see that; `wantsPointer` is contracted as the hook for a CLICK TO LOOK prompt that nothing consumes; and input.js at 1439 lines is 3x the project's length gate."
     },
     "state": {
-      "score": 5.5,
-      "pass": false,
+      "score": 8.5,
+      "pass": true,
       "lastScoredRound": 1,
       "errors": 0,
-      "note": "Deep wave systems critique (light gauntlet, 1 round). Score is PRE-FIX; nine of its ten findings have since been addressed and re-measured.",
-      "verdict": "FAIL at 5.5 as scored: 'engineered well and designed thin'. The engineering survived adversarial probing without a scratch - determinism over 40 (level, seed) pairs, Classic Descent byte-identical over 80, no allocation or complexity regression at the size cap (deep with gorgers hunting and a carrier fleeing measured FASTER than classic), the §1 placement guarantee holding over 84 floors, saves and tamper resistance clean. What failed was the DESIGN: measured against what a player meets, 168 floors produced 4 predations, 0 spike hits and a theft that was over in 1.9 s; the Gorger resolved to one input (kite = 100 hp, trade = dead from floor 4); and the pickaxe handed out twice what you can carry for a median 45% cut to the route. Every one of those was a threshold tuned against an intuition.",
+      "note": "Lite gauntlet pass. Critic PASSED src/state at 8.5/10 and changed nothing; the integrator re-ran the gates against the unchanged tree and corrected two §4.13 signatures in ARCHITECTURE.md that had drifted from src/state/deep.js.",
+      "verdict": "PASS at 8.5. The deep wave's 5.5 was a DESIGN verdict on thresholds tuned against intuition, and nine of its ten findings were fixed and re-measured before this pass; re-scored against the shipped tuning it clears the bar. Gates re-run on the unchanged tree: 56/56 test files, tsc over state/input/renderer/ui clean, npm audit --omit=dev 0 vulnerabilities (zero runtime dependencies), validate-mazes --quick 1,092 mazes 0 failures with the worst torch reserve at 70.7% of the tank and every refuel chain intact. The one honestly unresolved item is geometry, not tuning, and is recorded below rather than papered over.",
       "fixed": [
         "PREY_TILES 6 -> 16 and no sight test at acquisition; then, when that only moved live predation 3% -> 7% of walked floors (a Gorger cannot pathfind, so it never crosses a labyrinth to its prey), stageFeeder composes the scene at level build: 96/96 floors now OPEN with a Gorger over a body, was 3/96.",
         "BUSY_WAKE_TILES 5 -> 2.5, because the approach to a staged scene is about four tiles and at 5 the creature looked up before it could ever be seen; STAGED_FEED_SECONDS 45 so the scene survives the walk over to it.",
@@ -806,9 +806,14 @@
       ],
       "openIssue": "NOT FIXED, and honestly unresolved: a player who backs off on the telegraph still finishes every Gorger fight at 100 hp. That is geometry rather than tuning - 0.85 s of wind-up lets a 3.2 t/s player gain 2.7 tiles, which no 0.2 s lunge recovers. The Gorger’s real cost is torch time, which is this game’s currency; making it a duelist needs a charge, a ranged attack or corridor-blocking, and that is its own wave.",
       "issues": [
-        "[medium] src/ui/hud.js ~1563: the stolen-torch pulse REPLACES the low-fuel alarm on the peripheral channel, at exactly the moment the screen is at 20% light. Measured tank floors go to 0.103 of the tank. Draw both.",
-        "[low] src/ui/hud.js ~494: LOW_FUEL_FRACTION is a hand-copied mirror of FUEL.LOW_FRACTION - derive it (contract-derived-gates).",
-        "[low] ARCHITECTURE.md §4.13 still describes castWall(state, reach, out) and spikedContact(state, blocked); the implementations take (state, reach, maxCells) and (state, blocked, sx, sy)."
+        "[medium] src/ui/hud.js ~1563: the stolen-torch pulse still REPLACES the low-fuel alarm on the panel-edge peripheral channel (if (stolen) ... else if (low)), at exactly the moment the screen is at 20% light. Re-verified open this pass. Lives in src/ui, so it is not this module's commit to make.",
+        "[low] src/ui/hud.js:502: LOW_FUEL_FRACTION 0.35 is still a hand-copied mirror of FUEL.LOW_FRACTION in balance.js:250. It now carries a SEAM comment explaining why the import is forbidden, but a comment is not a gate - derive it (contract-derived-gates).",
+        "[design, unresolved] A player who backs off on the telegraph still finishes every Gorger fight at 100 hp. 0.85 s of wind-up lets a 3.2 t/s player gain 2.7 tiles and no 0.2 s lunge recovers that. Making the Gorger a duelist needs a charge, a ranged attack or corridor-blocking - its own wave, not a constant."
+      ],
+      "fixedThisPass": [
+        "ARCHITECTURE.md 4.13 had drifted from src/state/deep.js in three places: castWall(state, reach, out) vs (state, reach, maxCells), spikedContact(state, blocked) vs (state, blocked, sx, sy), and breakWall documented without its fifth parameter silent - the flag restoreBreaks uses to replay a save's broken tiles without re-emitting the events or paying the secret score a second time. The contract is binding, so the contract was corrected to the code and each extra parameter documented with what it is for.",
+        "NEW GATE src/state/deep.test.mjs: 4.13's signatures are now derived from both sources and compared - the parameter lists out of deep.js's own `export function` headers, the quoted call forms out of ARCHITECTURE.md - with a floor assertion (>= 4 matched) so an extraction that silently matches nothing fails instead of passing vacuously. Nothing had ever read those signatures, which is why the drift survived two waves; balance.test.mjs greps the same contract for FUEL values and this is the 4.13 half of that job.",
+        "The new gate was proved red on purpose against all three historical drifts before being believed, and the red-proof immediately caught a bug in the gate itself: the capture class allowed backticks and newlines, so it ran twelve lines past the inline token `digWall(` and reported a paragraph of prose as a parameter list - red on a CLEAN contract, for a reason with nothing to do with signatures. Tightened to one code span on one line; now green clean and red with the offending signature named in each of the three cases."
       ]
     },
     "renderer": {
@@ -1368,6 +1373,14 @@
       "wave": "deep",
       "updated": "2026-09-22T01:34:37.190Z",
       "summary": "Deep wave delivered: seven New Descent features (§4.13) across maze, state, renderer, ui, audio, input and tools. 987 tests in 55 files, 81,434 mazes validated with the new stamped-floor sweep, stress clean, 11/11 subject-verified screenshots. Three renderer art defects remain open, each measured. Classic Descent is byte-identical by construction."
+    },
+    {
+      "iteration": 33,
+      "updated": "2026-09-22T07:18:32.709Z",
+      "wave": "lite-gauntlet",
+      "module": "state",
+      "score": 8.5,
+      "note": "Lite gauntlet: state re-scored 8.5 PASS. Gates re-run on the unchanged module (56/56 test files, typecheck, npm audit --omit=dev clean, validate-mazes --quick 1,092 mazes 0 failures). Integrator found and fixed three ARCHITECTURE.md 4.13 signature drifts and added the contract-derived gate that would have caught them."
     }
   ],
   "openIssues": [
