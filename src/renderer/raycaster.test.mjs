@@ -1924,10 +1924,78 @@ test('combat: the motion streak follows the arc the point took, not the chord ac
       arc += best;
     }
   }
-  assert.ok(n > 300, `only ${n} pixels of smear to measure`);
+  // 80, not 300: the streak was thinned from a 6-texel slab to a ribbon, and the old floor was set
+  // against the slab. A floor is there to catch a smear that vanished, not to pin its old width.
+  assert.ok(n > 80, `only ${n} pixels of smear to measure`);
   assert.ok(
     arc / n < chord / n * 0.8,
     `the streak sits ${(arc / n).toFixed(1)} texels off the arc and ${(chord / n).toFixed(1)} off the chord between its ends: it is stroked across the corner, not round it`,
+  );
+  rc.dispose();
+});
+
+/**
+ * ## A blur is a PARTIAL sample of the thing that made it
+ *
+ * Two things follow from that and the streak broke both.
+ *
+ * It was THICKER than the blade. Its half-width runs to 3.1 card texels at the head, so 6.2 across,
+ * against a blade that is 7 texels at its widest and tapers to nothing at exactly the point the
+ * streak comes off — and the dabs are axis-aligned squares, so what reached the screen was a
+ * staircase-edged slab lying over the sword. Measured as area over path length: 2.6 texels thick.
+ *
+ * And it was BRIGHTER than the blade. Mean luma 218 against the sword's 86 — two and a half times
+ * the object it is an afterimage of, drawn at the palette's brightest steel while the blade's own
+ * body is three steps below it. An image of something moving cannot out-shine the thing.
+ */
+test('combat: the motion streak is thinner and dimmer than the blade that made it', () => {
+  const maze = room();
+  const { rc, read } = makeRenderer();
+  rc.setCombatTextures(combat);
+  const view = makeView(maze, { player: { x: 1.5, y: 2.5, angle: 0 } });
+  const frame = 8;
+  const { w, h } = rc.internalSize;
+  const scale = Math.max(2, Math.round(h / 84));
+
+  rc.render(view);
+  const bare = read().slice();
+  /** @type {any} */ (view).weapon = { st: 3, frame, phase: 0.9, kick: 0, sweep: 0, sweepBack: 0 };
+  rc.render(view);
+  const noSmear = read().slice();
+  /** @type {any} */ (view).weapon = { st: 2, frame, phase: 0.9, kick: 0, sweep: 0, sweepBack: 0 };
+  rc.render(view);
+  const withSmear = read();
+
+  const lum = (/** @type {number} */ v) => (v & 255) * 0.299 + ((v >> 8) & 255) * 0.587 + ((v >> 16) & 255) * 0.114;
+  let streakN = 0;
+  let streakL = 0;
+  for (let i = 0; i < noSmear.length; i++) {
+    if (noSmear[i] === withSmear[i]) continue;
+    streakN++;
+    streakL += lum(withSmear[i]);
+  }
+  let swordN = 0;
+  let swordL = 0;
+  for (let i = 0; i < bare.length; i++) {
+    if (bare[i] === noSmear[i]) continue;
+    swordN++;
+    swordL += lum(noSmear[i]);
+  }
+  assert.ok(streakN > 80 && swordN > 800, `too little drawn to compare (streak ${streakN}, sword ${swordN})`);
+
+  // Thickness: the area it covers over the length of the path it is stroked along. The streak is
+  // half-stippled, so the pixels it paints are half of the region it covers.
+  const tips = combat.tips;
+  let path = 0;
+  for (let k = frame - SMEAR_POSES; k < frame; k++) path += Math.hypot(tips[k + 1].x - tips[k].x, tips[k + 1].y - tips[k].y);
+  const thickness = ((streakN * 2) / (scale * scale)) / path;
+  assert.ok(thickness <= 1.8, `the streak is ${thickness.toFixed(1)} card texels thick — thicker than the point it comes off`);
+
+  const streakLum = streakL / streakN;
+  const swordLum = swordL / swordN;
+  assert.ok(
+    streakLum <= swordLum * 1.5,
+    `the streak averages luma ${streakLum.toFixed(0)} against the sword's ${swordLum.toFixed(0)}: the afterimage outshines the blade`,
   );
   rc.dispose();
 });

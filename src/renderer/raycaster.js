@@ -778,7 +778,19 @@ const WEAPON_SWEEP = 0.3;
  * (`weapon.sweepBack`), and a second copy of the number in main.js would drift.
  */
 export const SMEAR_POSES = 3;
-const SMEAR_STEPS = 14;
+/**
+ * Dabs stroked along the trail.
+ *
+ * 64, not 14. The dabs used to be six card texels across, so fourteen of them along a fifty-texel
+ * path overlapped into a continuous band by brute width. Thinned to a ribbon they stopped touching
+ * and the streak came back as a dotted line of diamonds — the spacing has to follow the dab, not
+ * the other way round. At its thinnest the dab is `SMEAR_HALF_MIN` texels of radius, so the step
+ * has to be under twice that, and a cut's path is about fifty texels.
+ */
+const SMEAR_STEPS = 64;
+/** Half-width of a dab at the tail of the trail and the extra it gains by the head, in card texels. */
+const SMEAR_HALF_MIN = 0.45;
+const SMEAR_HALF_GAIN = 0.85;
 
 /** Scratch for the smear's polyline: the tip path's points and their cumulative arc length. */
 const smearPx = new Float64Array(SMEAR_POSES + 2);
@@ -3309,9 +3321,22 @@ export function createRaycaster(canvas, options) {
       // right now, and every dab behind it is where the card WAS when the blade passed through.
       const px = left + cardX * scale + (1 - u) * travel;
       const py = top + cardY * scale;
-      // Thick and bright at the point, thinning to nothing at the tail — a streak, not a band.
-      const half = (0.5 + u * u * 2.6) * scale;
-      const idx = u > 0.82 ? C.steelGlint : u > 0.5 ? C.steelPale : C.ironLight;
+      // A blur is a PARTIAL SAMPLE of the thing that made it, and two things follow.
+      //
+      // THIN. Its half-width ran to 3.1 card texels at the head — 6.2 across, against a blade that
+      // is 7 at its widest and tapers to nothing at exactly the point the streak comes off — so the
+      // trail was a slab lying over the sword rather than something coming off it. 2.6 texels thick
+      // measured as area over path length; 1.3 now.
+      //
+      // DIM. It was drawn at the palette's brightest steel while the blade's own body sits three
+      // steps below, and measured luma 218 against the sword's 86. An image of something moving
+      // cannot out-shine the thing.
+      //
+      // And ROUND, not square. Axis-aligned dabs gave the streak a staircase silhouette, which at
+      // the card's scale is a visible flight of steps down one edge of it.
+      const half = (SMEAR_HALF_MIN + u * SMEAR_HALF_GAIN) * scale;
+      const r2 = half * half;
+      const idx = u > 0.82 ? C.ironHilite : u > 0.5 ? C.ironLight : C.ironBase;
       const colour = colormap[base | idx];
       const ax = (px - half) | 0;
       const bx = (px + half) | 0;
@@ -3319,9 +3344,13 @@ export function createRaycaster(canvas, options) {
       const by = (py + half) | 0;
       for (let y = ay < 0 ? 0 : ay; y <= by && y < height; y++) {
         const row = y * width;
+        const dy = y - py;
+        const dy2 = dy * dy;
         for (let x = ax < 0 ? 0 : ax; x <= bx && x < width; x++) {
           // Half-stippled, like the flame halo and the Oil Sense ghost: a smear is translucent.
           if (((x + y) & 1) === 0) continue;
+          const dx = x - px;
+          if (dx * dx + dy2 > r2) continue;
           buf[row + x] = colour;
         }
       }
