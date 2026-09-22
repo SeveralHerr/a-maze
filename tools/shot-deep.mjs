@@ -357,17 +357,101 @@ try {
   });
 
   // 3 ── The Gorger awake, rearing to strike, with the dread vignette pulled in.
-  await shot(page, 'gorger-strike', '3 gorger + dread', () => {
-    const S = window.__stage;
-    S.steady();
-    S.clear();
-    const c = S.corridor(6);
-    const a = Math.atan2(S.DY[c.d], S.DX[c.d]);
-    S.place(c.x + 0.5, c.y + 0.5, a);
-    const g = S.summon(0, 'gorger', c.x + 0.5 + S.DX[c.d] * 2.1, c.y + 0.5 + S.DY[c.d] * 2.1, 9999, { st: 2, t: 0, awake: true, angle: a + Math.PI, cool: 9 });
-    window.__game.state().run.iframes = 5;
-    return { ...S.inView(g.x, g.y, 3), winding: g.st === 2 };
-  }, 300);
+  //
+  // The vignette is the half of this shot that had never been checked. "gorger-strike + dread" is a
+  // name that promises a screen effect, and the only thing the subject check asked about was the
+  // creature — so a frame with no dread in it at all would have passed, which is the failure mode
+  // CLAUDE.md calls photographing the gate instead of the feature. The baseline below is the same
+  // camera with NOTHING near it; the shot then asserts the edges actually closed in.
+  const vigBase = want('gorger-strike')
+    ? await page.evaluate(() => {
+        const S = window.__stage;
+        S.steady();
+        S.clear();
+        const c = S.corridor(6);
+        S.place(c.x + 0.5, c.y + 0.5, Math.atan2(S.DY[c.d], S.DX[c.d]));
+        return { dread: window.__game.state().derived.dread };
+      })
+    : null;
+  if (vigBase) {
+    await sleep(320);
+    // Through a page global: the subject check is serialised into the page, so a Node-side variable
+    // is simply not defined by the time it runs.
+    vigBase.vignette = await page.evaluate(() => {
+      const el = document.querySelector('.amaze-post-vig');
+      window.__vigBase = el ? Number(getComputedStyle(el).opacity) : -1;
+      return window.__vigBase;
+    });
+  }
+  if (want('gorger-strike')) {
+    await page.evaluate(() => {
+      const S = window.__stage;
+      S.steady();
+      S.clear();
+      const c = S.corridor(6);
+      const a2 = Math.atan2(S.DY[c.d], S.DX[c.d]);
+      S.place(c.x + 0.5, c.y + 0.5, a2);
+      const g = S.summon(0, 'gorger', c.x + 0.5 + S.DX[c.d] * 2.1, c.y + 0.5 + S.DY[c.d] * 2.1, 9999, { st: 2, t: 0, awake: true, angle: a2 + Math.PI, cool: 9 });
+      window.__game.state().run.iframes = 5;
+      // HELD, on every frame, for as long as the camera is waiting for the heartbeat. An awake
+      // Gorger closes, and the first version of this shot spent 1.6 s sampling the beat while the
+      // creature charged — the picture that came back was the inside of its mouth, and it PASSED,
+      // because the subject check had been computed at staging time and cached. A check that ran
+      // before the wait is a check of a scene that no longer exists.
+      const gx = g.x;
+      const gy = g.y;
+      const tick = () => {
+        Object.assign(g, { x: gx, y: gy, px: gx, py: gy, st: 2, t: 0, cool: 9, kt: 0, kx: 0, ky: 0 });
+        window.__hold = requestAnimationFrame(tick);
+      };
+      window.__hold = requestAnimationFrame(tick);
+    });
+    // The dread vignette is a HEARTBEAT, so a still of it is a still of whichever moment of the beat
+    // the shutter happened to land on. The first version of this shot landed on a trough and the
+    // picture showed a rise of 0.086 over a base of 0.53 — which reads, correctly, as "no dread",
+    // and would have been filed as a defect in the effect rather than in the photograph of it.
+    // Sample a beat and a half, then wait for the next thump and shoot on it.
+    const vig = () =>
+      page.evaluate(() => {
+        const el = document.querySelector('.amaze-post-vig');
+        return el ? Number(getComputedStyle(el).opacity) : -1;
+      });
+    let lo = 1;
+    let hi = 0;
+    for (let k = 0; k < 40; k++) {
+      const v = await vig();
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+      await sleep(40);
+    }
+    const wantAt = lo + (hi - lo) * 0.75;
+    for (let k = 0; k < 60 && (await vig()) < wantAt; k++) await sleep(20);
+    // Both halves of the claim are checked AT THE SHUTTER: the creature is still where the shot is
+    // named for, and the edges have actually closed in past where they sit with nothing near.
+    await shot(page, 'gorger-strike', '3 gorger + dread', () => ({ ok: true }), 0, () => {
+      const el = document.querySelector('.amaze-post-vig');
+      const vignette = el ? Number(getComputedStyle(el).opacity) : -1;
+      const s2 = window.__game.state();
+      const g = s2.enemies[0];
+      const view = window.__stage.inView(g.x, g.y, 3);
+      return {
+        ...view,
+        ok: view.ok && g.st === 2 && s2.derived.dread > 0.5 && vignette > window.__vigBase,
+        winding: g.st === 2,
+        dread: +s2.derived.dread.toFixed(2),
+        vignette: +vignette.toFixed(3),
+      };
+    });
+    await page.evaluate(() => {
+      if (window.__hold) cancelAnimationFrame(window.__hold);
+      window.__hold = 0;
+    });
+    const last = report.shots[report.shots.length - 1];
+    if (last && last.name === 'gorger-strike') {
+      last.subject.vignetteBase = +vigBase.vignette.toFixed(3);
+      last.subject.vignetteBeat = [+lo.toFixed(3), +hi.toFixed(3)];
+    }
+  }
 
   // 4a ── The Pilferer closing in, torch still in hand.
   await shot(page, 'thief-approach', '4 pilferer', () => {
