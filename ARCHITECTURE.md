@@ -1727,6 +1727,17 @@ population.
   break, because the save, the renderer's resync and the map all key on that list), and
   `spikedContact(state,
   blocked)` answers whether the wall that just stopped the body is `SPIKED`.
+- **A broken tile wears its rubble.** `wallfx.js` also derives a fourth FLOOR variant from a
+  tileset's own `floor[0]` (`deriveRubbleFloor`) — the stone that used to be standing there, lying
+  where it fell — and the flats pass picks it for any tile in `state.breaks`. Until it existed, the
+  floor of a wall the player had just smashed through was indistinguishable from corridor that never
+  had a wall in it, which makes the whole secret-chamber feature read as a door that was always
+  open. The tile hash still chooses only among the first three variants, so an untouched floor is
+  byte-identical to before. The lookup is a byte in a per-level mask rebuilt on the break list
+  (O(breaks), capped at `DEEP.MAX_BREAKS`), read on the path that already caches a tile lookup — so
+  a floor pays one array read per tile CROSSED, never per pixel (§4.5: nothing O(tiles) per frame).
+  The rubble keeps `floor[0]`'s border on all four edges, so it meets at a seam everything
+  `floor[0]` meets, which is every other variant.
 - **A dig is a SWING, not a state change.** `AttackState` gains `dig`, seconds left of a pickaxe
   stroke, set to `DEEP.DIG_SWING_S` by a successful `digWall` and aged by the same `stepSword` the
   sword uses; the weapon view reports `tool:'sword'|'pick'` and the renderer blits

@@ -563,6 +563,110 @@ function paintSpikes(src, out, seed) {
   for (const k of field) paintShaft(out, k);
 }
 
+// ─── Rubble ─────────────────────────────────────────────────────────────────
+
+/**
+ * Texels at each edge of a FLOOR that no effect may touch.
+ *
+ * All four edges, unlike a wall's two columns: a floor tile meets a neighbour on every side, and
+ * the set's variants are painted to meet each other. Deriving from `floor[0]` and keeping its
+ * border means the rubble meets everything `floor[0]` already meets, which is everything.
+ */
+const FLOOR_MARGIN = 3;
+
+/** Chunks of fallen stone on a broken tile, and how big one is (texels). */
+const CHUNK_COUNT = 16;
+const CHUNK_MIN = 2.2;
+const CHUNK_MAX = 5.4;
+
+/**
+ * Paint one block of fallen masonry: a lit top, a dark face turned away, and the shadow it throws.
+ *
+ * Angular, never round. A round lump on a floor is a stone that has been in a river; this stone was
+ * a wall four seconds ago, and the thing that says so is the straight edges and the sharp corners.
+ * @param {Uint8Array} out
+ * @param {{dark:Uint8Array, deep:Uint8Array, shade:Uint8Array, lip:Uint8Array}} t
+ * @param {number} cx @param {number} cy centre, texels
+ * @param {number} r half-size
+ * @param {{range:(a:number,b:number)=>number}} rng
+ * @returns {void}
+ */
+function paintChunk(out, t, cx, cy, r, rng) {
+  const lo = FLOOR_MARGIN;
+  const hi = S - 1 - FLOOR_MARGIN;
+  // A squashed, tilted box: wider than it is deep, because we are looking DOWN at it.
+  const w = r;
+  const h = r * rng.range(0.5, 0.75);
+  const skew = rng.range(-0.45, 0.45);
+  for (let dy = -Math.ceil(h) - 2; dy <= Math.ceil(h) + 3; dy++) {
+    const y = Math.round(cy + dy);
+    if (y < lo || y > hi) continue;
+    const t01 = (dy + h) / (2 * h); // 0 at the top face, 1 at the foot
+    if (t01 < -0.25 || t01 > 1.45) continue;
+    const half = t01 < 0 || t01 > 1 ? w * 0.82 : w * (1 - 0.12 * Math.abs(t01 - 0.5));
+    for (let dx = -Math.ceil(half) - 3; dx <= Math.ceil(half) + 3; dx++) {
+      const x = Math.round(cx + dx + skew * dy);
+      if (x < lo || x > hi) continue;
+      const i = (y << 6) | x;
+      const inside = Math.abs(dx) <= half && t01 >= 0 && t01 <= 1;
+      if (inside) {
+        // The top third catches the light; the rest is the block's own face, turning away.
+        out[i] = t01 < 0.34 ? t.lip[out[i]] : t01 < 0.72 ? out[i] : t.dark[out[i]];
+      } else if (t01 > 0.45 && dx > half * 0.2 && dx < half + 3.5) {
+        // The shadow, thrown down and right like every other effect in this file.
+        out[i] = t.shade[out[i]];
+      }
+    }
+  }
+  // A hard dark line under the block: the contact edge, which is what seats it on the floor rather
+  // than letting it float as a bright patch.
+  const footY = Math.round(cy + h);
+  if (footY >= lo && footY <= hi) {
+    for (let dx = -Math.ceil(w); dx <= Math.ceil(w); dx++) {
+      const x = Math.round(cx + dx + skew * h);
+      if (x < lo || x > hi) continue;
+      out[(footY << 6) | x] = t.deep[out[(footY << 6) | x]];
+    }
+  }
+}
+
+/**
+ * Derive the floor of a knocked-out tile from a tileset's own plain floor (§4.13).
+ *
+ * A wall that has just been broken through left something behind, and until this existed the tile
+ * where it stood was indistinguishable from corridor that had never had a wall in it — which makes
+ * the whole feature read as a door that was always open. Derived per tileset for the same reason
+ * the cracked wall is: the Keep's rubble lying in the Glacier is a patch of somebody else's dungeon.
+ * @param {Texture} floorTexture the set's `floor[0]`
+ * @param {number} seed
+ * @returns {Texture}
+ */
+export function deriveRubbleFloor(floorTexture, seed) {
+  const t = toneTables();
+  const rng = createRng(Number.isFinite(seed) ? Number(seed) >>> 0 : 0xf100).fork('rubble');
+  const src = cleanCopy(floorTexture ? floorTexture.indices : null);
+  const out = src.slice();
+  // Grit first, under everything: a dusting of knocked-about stone over the whole tile.
+  for (let y = FLOOR_MARGIN; y <= S - 1 - FLOOR_MARGIN; y++) {
+    for (let x = FLOOR_MARGIN; x <= S - 1 - FLOOR_MARGIN; x++) {
+      if (!rng.chance(0.16)) continue;
+      const i = (y << 6) | x;
+      out[i] = rng.chance(0.5) ? t.shade[out[i]] : t.lip[out[i]];
+    }
+  }
+  for (let k = 0; k < CHUNK_COUNT; k++) {
+    paintChunk(
+      out,
+      t,
+      rng.range(FLOOR_MARGIN + 5, S - FLOOR_MARGIN - 5),
+      rng.range(FLOOR_MARGIN + 5, S - FLOOR_MARGIN - 5),
+      rng.range(CHUNK_MIN, CHUNK_MAX),
+      rng,
+    );
+  }
+  return wrap(out);
+}
+
 // ─── Public surface ──────────────────────────────────────────────────────────────────────────
 
 /**

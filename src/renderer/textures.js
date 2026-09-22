@@ -42,7 +42,7 @@ import { createRng, hash2 } from '../core/rng.js';
 import { C, PALETTE, RAMPS } from './palette.js';
 import { box, createMesh, lathe, projectPoint, renderMesh, tube } from './models.js';
 import { paintPickaxe } from './pickaxe.js';
-import { deriveWallFx } from './wallfx.js';
+import { deriveRubbleFloor, deriveWallFx } from './wallfx.js';
 
 export { PICK_FLOOR_ROW } from './pickaxe.js';
 
@@ -1797,6 +1797,10 @@ export function createTextures(seed = 0xa11a2e) {
   // Quantised FLAT: a chunky dither across a haft four texels wide alternated two browns down its
   // length and the handle read as a twist of rope.
   const pick = [finishStippled((st) => paintPickaxe(st, (ramp, t) => rampPickFlat(ramp, t)), false)];
+
+  // The floor of a tile whose wall has been knocked out (§4.13). A fourth variant, never chosen by
+  // the tile hash — only by the break list — so an untouched floor is byte-identical to before.
+  floor.push(deriveRubbleFloor(floor[0], s('rubble')));
 
   return {
     seed: usedSeed,

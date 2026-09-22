@@ -1225,6 +1225,14 @@ export function createRaycaster(canvas, options) {
   let idxMaze = /** @type {any} */ (null);
   let idxItemCount = -1;
   let idxTorchCount = -1;
+  /**
+   * Which tiles have had their wall knocked out (§4.13), one byte each, rebuilt only when the break
+   * list changes. The flats pass reads it on the path that already caches a tile lookup, so a floor
+   * pays one array read per tile CROSSED, not per pixel — which is the only way this could exist at
+   * all on a 128x128 level (§4.5: nothing O(tiles) per frame).
+   * @type {Uint8Array|null}
+   */
+  let brokenMask = null;
   /** The breaks list last synced, and its length (§4.13). */
   let idxBreaks = /** @type {number[]} */ (EMPTY_BREAKS);
   let idxBreakCount = -1;
@@ -1440,6 +1448,15 @@ export function createRaycaster(canvas, options) {
     idxTorchCount = torches.length;
     idxBreaks = breakList;
     idxBreakCount = breakList.length;
+    // O(breaks), and `DEEP.MAX_BREAKS` caps that at 64. The mask is sized to the level and cleared
+    // rather than reallocated, so a descent allocates it once at its high-water mark.
+    const cells = maze.width * maze.height;
+    if (brokenMask === null || brokenMask.length < cells) brokenMask = new Uint8Array(cells);
+    else brokenMask.fill(0, 0, cells);
+    for (let k = 0; k < breakList.length; k++) {
+      const idx = breakList[k] | 0;
+      if (idx >= 0 && idx < cells) brokenMask[idx] = 1;
+    }
     itemIndex.build(items.length, readItemX, readItemY, maze.width, maze.height);
     torchIndex.build(torches.length, readTorchX, readTorchY, maze.width, maze.height);
     // Visibility windows belong to a level: forget every bake, and grow the store only past its
@@ -2463,7 +2480,14 @@ export function createRaycaster(canvas, options) {
               // 1 tile in 16 is the set's special floor (the Keep's iron grate). Tiles are never
               // flipped: a flipped tile no longer meets its neighbours, and the variants are painted
               // to meet each other on all four edges.
-              fIdx = floorTex[(hv & 15) === 5 ? 2 : (hv >>> 4) & 1].indices;
+              // A tile whose wall the player knocked out wears the stone that used to be standing
+              // there (§4.13). Before this, the floor of a wall you had just smashed through was
+              // indistinguishable from corridor that never had a wall in it, which makes the whole
+              // secret-chamber feature read as a door that was always open.
+              const broken =
+                brokenMask !== null && cx >= 0 && cy >= 0 && cx < mw && cy < mh && brokenMask[cy * mw + cx] === 1;
+              fIdx = (broken && floorTex.length > 3 ? floorTex[3] : floorTex[(hv & 15) === 5 ? 2 : (hv >>> 4) & 1])
+                .indices;
               // Ceiling timber runs ACROSS the corridor, with a beam every third tile along it. The
               // painting runs its planks and beam along +x, which is across a north-south corridor;
               // an east-west one (solid to the north and south) takes the transposed copy and counts

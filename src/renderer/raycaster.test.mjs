@@ -2121,6 +2121,40 @@ test('combat: the hand is in frame, and the smear follows the card across the cu
   rc.dispose();
 });
 
+test('breaks: the floor of a knocked-out tile wears its rubble, and no other floor moves', () => {
+  const maze = room();
+  const { rc, read } = makeRenderer();
+  const view = makeView(maze, { player: { x: 2.5, y: 2.5, angle: 0 } });
+
+  /** @type {any} */ (view).breaks = [];
+  rc.render(view);
+  const clean = read().slice();
+
+  // A FLOOR tile the player is looking straight at. `room()`'s outer ring is wall, and the flats
+  // pass never draws a wall tile's floor — aimed at one, this test reported 0 changed pixels and
+  // was measuring its own scene rather than the feature.
+  const tx = 3;
+  const ty = 2;
+  assert.equal(maze.tiles[ty * maze.width + tx], 0, 'the tile under test is floor');
+  /** @type {any} */ (view).breaks = [ty * maze.width + tx];
+  rc.render(view);
+  const broken = read();
+  let moved = 0;
+  for (let i = 0; i < clean.length; i++) if (clean[i] !== broken[i]) moved++;
+  assert.ok(moved > 200, `a broken tile changed only ${moved} pixels: the floor shows no sign a wall stood there`);
+
+  // …and it is the TILE that changed, not the pass. A break must not repaint floor the player has
+  // not touched: the hash picks its variant by index, so a fourth variant leaking into that draw
+  // would repaint every dungeon, and nothing in a screenshot of one corridor would say so.
+  /** @type {any} */ (view).breaks = [0];
+  rc.render(view);
+  const elsewhere = read();
+  let bled = 0;
+  for (let i = 0; i < clean.length; i++) if (clean[i] !== elsewhere[i]) bled++;
+  assert.equal(bled, 0, `breaking a tile out of sight moved ${bled} pixels`);
+  rc.dispose();
+});
+
 test('combat: a dig puts the PICKAXE on the card, not the sword (§4.13)', () => {
   const maze = room();
   const { rc, read } = makeRenderer();

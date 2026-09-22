@@ -6,7 +6,13 @@ import { C, PALETTE_NAMES, PALETTE_RGB, PALETTE_SIZE, TILESET_PALETTE_MAX } from
 import { SIZE } from './textures.js';
 import { TILESETS, createTilesetTextures, tilesetIndexById, tilesetIndexForLevel } from './tilesets/index.js';
 
-const SHAPE = { wall: 4, floor: 3, ceiling: 2 };
+// Floors are FOUR now: three the tile hash chooses among, plus the rubble a knocked-out wall
+// leaves behind (§4.13), which nothing but the break list may ever select. The count is asserted
+// rather than left open because the hash picks by index, and a fourth variant silently entering
+// that draw would repaint every dungeon.
+const SHAPE = { wall: 4, floor: 4, ceiling: 2 };
+/** How many of the floor variants the per-tile hash is allowed to choose among. */
+const HASHED_FLOORS = 3;
 
 test('floors walk through the tilesets in order and wrap', () => {
   assert.equal(tilesetIndexForLevel(1), 0);

@@ -23,7 +23,7 @@
 import { createRng } from '../../core/rng.js';
 import { C } from '../palette.js';
 import { createTextures, finish } from '../textures.js';
-import { deriveWallFx } from '../wallfx.js';
+import { deriveRubbleFloor, deriveWallFx } from '../wallfx.js';
 import { TILESET as CISTERN } from './cistern.js';
 import { TILESET as OSSUARY } from './ossuary.js';
 import { TILESET as GROTTO } from './grotto.js';
@@ -32,6 +32,7 @@ import { TILESET as GLACIER } from './glacier.js';
 import { TILESET as FORGE } from './forge.js';
 
 /** @typedef {import('../textures.js').TextureSet} TextureSet */
+/** @typedef {import('../textures.js').Texture} Texture */
 
 /**
  * Raw surfaces a tileset paints: palette-index buffers, `SIZE × SIZE`, row-major.
@@ -98,6 +99,22 @@ export function tilesetIndexById(id) {
  * @param {TextureSet} [base]
  * @returns {TextureSet}
  */
+/**
+ * Append the broken-tile floor (§4.13) to a set's own floor variants.
+ *
+ * Derived from THIS set's `floor[0]`, like the Deep wave's walls, and keeping its border so the
+ * rubble meets at a seam everything `floor[0]` already meets — which is every other variant, since
+ * they are painted to meet each other. Nothing else may ever pick it: the tile hash chooses among
+ * the first three, so an untouched floor renders byte-identically to before this existed.
+ * @param {Texture[]} list the wrapped floor variants
+ * @param {number} seed
+ * @returns {Texture[]} the same array, with the rubble appended
+ */
+function rubbleFloor(list, seed) {
+  list.push(deriveRubbleFloor(list[0], seed));
+  return list;
+}
+
 export function createTilesetTextures(index, seed, base) {
   const keep = base || createTextures(seed);
   const i = Number.isFinite(index) ? Math.max(0, Math.min(TILESETS.length - 1, Math.floor(index))) : 0;
@@ -122,7 +139,7 @@ export function createTilesetTextures(index, seed, base) {
     cracked: fx.cracked,
     crumbling: fx.crumbling,
     spiked: fx.spiked,
-    floor: wrap(surfaces.floor),
+    floor: rubbleFloor(wrap(surfaces.floor), root.fork(def.id + ':rubble').u32()),
     ceiling: wrap(surfaces.ceiling),
   };
 }
