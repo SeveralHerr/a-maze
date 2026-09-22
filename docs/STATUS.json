@@ -1,5 +1,5 @@
 {
-  "updated": "2026-09-22T01:34:37.190Z",
+  "updated": "2026-09-22T01:59:09.470Z",
   "iteration": 30,
   "passThreshold": 8.5,
   "wave": "deep",
@@ -739,12 +739,34 @@
       "verdict": "PASS at 8.8/10 - premium indie release quality, adversarially verified rather than taken on trust. 302,400 collision fuzz cases plus 20,000 integrated corner steps produced zero NaN, zero escapes and zero wall penetration; step cost is flat at 0.41-0.43 us from a 21x21 level with 9 items to a 257x257 level with 756 (the massive-maze invariant, measured); 100k ticks retain 0.038 B/tick and a 10-minute cap soak moves the heap -0.004 MB; determinism is bit-exact for gameplay and the attract camera; 13 hostile persist payloads and 12 malformed dispatches throw nothing; a continueRun JSON round trip restores position, fuel, explored bitmap and score identically. Pacing is answered with numbers: L1 bottoms out at 74.6% of tank, L10 at 38.0% (worst 8.4%), L12 at 27.5%, alarm firing from L9. Turn feel is Doom-class. Typecheck clean, 222/222 in-module tests, import table honoured. Held off 9.0 by two mediums - derived.lowFuel lying on the title screen after any quit, and sanitizeBest leaving best.level uncapped at MAX_SAFE_INTEGER - plus the file-length gate (sim.js at 1,070 code lines, six of eight files over 500)."
     },
     "renderer": {
-      "score": 8.3,
+      "score": 6,
       "pass": false,
-      "lastScoredRound": 2,
+      "lastScoredRound": 1,
       "errors": 0,
-      "note": "2 blocker/high issue(s); 8.3 < 8.5",
-      "verdict": "Handsome, fast and rigorously engineered - and two of the lead's three suspicions do not survive contact with the current build. Block geometry is right (faces 18-22 x 14 texels = 1.3-1.6:1 against the reference's ~1.4:1, bed joints 12.5% of the course, face/joint contrast 2.08x against the reference's 2.23-2.36x) and the corridor is exactly square (33 x 32 px at d=7.5); the 'tall flat blue-grey panels' the lead saw are in logs/shot-integ-play.png, a pre-gauntlet artefact. Wall torches do spawn and are visible - 6 of 16 sampled autopilot frames carried a firelight source. Zero console/page errors across four browser harness runs, tsc clean, no per-frame allocations (20.8 KB over 400 frames), no listeners or timers, 21.3 ms world p99 at a 4x throttle against a 33 ms gate. What keeps it off 8.5 is the other 60% of play frames and the worst one: a sconce-free corridor is tonally inert (0-6% warm pixels, max r-b 54 in pose 5, near floor lum 25/r-b -5 against the reference's 35/+8), and at the 0.22-tile collision radius the wall is still six flat rectangles because the grain pass meant to fix it moves the shade by +/-1 level of 64, under the dither it rides on. That pass is also completely untested - deleting the branch leaves all 904 tests green - so the blocker the last round scored is unobserved rather than closed. Fix the near-field detail in ramp steps rather than colormap levels, gate it with a test proven red on purpose, widen the carried torch's warm reach from pa^2 to pa^1.4, and give the flame a silhouette that actually changes between frames; the rest of this module is already premium indie release quality."
+      "note": "Deep wave art critique (light gauntlet, 1 round, no revise).",
+      "verdict": "FAIL at 6.0. The props are premium and the engineering is clean: the carried flame is the best asset in the wave (24 glow texels, 10 surviving a 40px sample - the only new art that keeps its range promise), the pickaxe reads as a tool at 24px, and deriveWallFx turns 7 tilesets into 21 on-palette, seam-clean walls with a legible cracked->crumbling escalation. Zero off-palette indices across 4x29 creature frames, zero illegal index 0 across 21 derived walls, zero seam violations, no per-frame allocation, and the billboard offsets are exact (the carried flame's foot row and the thief's carry row both land at 0.5141 tiles). The two new CREATURES are not premium: the Gorger's skull sits inside its own torso and contributes nothing to the silhouette (front/back overlap 82% vs the crawler's 71%), it is only 3% taller than the wraith it is meant to dwarf, and its authored mauve (hue 282) ships as coral (hue 355-11) because SCONCE_TINT_B 0.45 and GAMMA_FIRE_B 1.45 mean no purple survives warm:true. The Pilferer's ears and arms are the same primitive, ramp and thickness, so it reads as a four-pointed star.",
+      "issues": [
+        "[high] src/renderer/palette.js RAMPS.hide x creature-gorger.js GORGER.warm: authored hue 282 ships as hue 355-11 through the colormap. Either pre-boost blue in the hide ramp (hideMid 0x553452 -> ~0x3f2a6a) or set warm:false like the wraith; verify through a colormap replica, not by eye.",
+        "[high] src/renderer/creature-gorger.js gorgerMesh: the head lathe (z 20, r 7.4) is entirely inside the torso (front z ~21-23, half-width 16-20). Push headZ to >=28 and headY down to ~26; raise GORGER_MATS[3].albedo 0.80->1.00 and drop MATS[0] 0.62->0.50.",
+        "[high] src/renderer/creature-crawler.js: the death roll of 175 degrees turns the body's width into its height - 0.751 tiles fallen vs 0.581 standing (129%), and 30% taller than the dead Gorger. scaleMeshXYZ(m,1,1-fall*0.45,1) after the roll, or roll only ~120 degrees. Target <=0.35 tiles.",
+        "[high] src/renderer/creature-kit.js paintEyes: 'a creature resolves out of the dark eyes-first' is dead content for 3 of 4 kinds - the crawler's 2 glow texels survive a 40px downscale 0 times. The bloom uses fireEmber/fireMid, which are not glow colours. Use a 2x2 glow core (as the thief does) and gate it derived: every kind keeps >=4 glow texels at a 30px sample.",
+        "[medium] src/renderer/creature-thief.js thiefMesh: ears and arms share RAMPS.moss, thickness and origin - make the ears a flat membrane at +/-12 in a darker ramp.",
+        "[medium] src/renderer/creature-gorger.js: gait silhouette IoU 0.944 (thief 0.801) - it slides rather than walks. lift 3.2 -> ~9 plus a torso bob.",
+        "[medium] src/renderer/enemies.js GORGER.scale 1.12: 0.980 tiles vs the wraith's 0.952. Raise to ~1.35 and re-check ceiling clearance.",
+        "[medium] src/renderer/wallfx.js SEAM_COLS=3: a run of spiked walls shows a 6-texel bare-stone stripe at every tile join. Run the iron strap the full 0..63 (identical on both edges, so seamless by construction) and keep only the cones inside X_MIN/X_MAX.",
+        "[medium] src/renderer/wallfx.js applyDamage: the crack's lit lip barely exists (only the centre texel clears the 0.62 deep threshold). Widen the main path and lower the threshold to ~0.45.",
+        "[medium] src/renderer/wallfx.js paintCone: steel spikes do not read on the Glacier tileset at 22px (dLuma -23.5 against its own ice highlights). Widen the cast shadow to 2 columns in t.deep.",
+        "[low] GORGER_MATS[2] at albedo 1.0 serves teeth AND claws, so the claws out-shine the ember eyes.",
+        "[low] src/renderer/pickaxe.js PICK_MATS[0]: the haft is a 1px near-black line at 16px.",
+        "[low] one deriveWallFx call per tileset means all 47 spiked tiles on a floor are byte-identical."
+      ],
+      "strengths": [
+        "carried flame",
+        "pickaxe",
+        "deriveWallFx",
+        "the CreatureDef table and derived billboard arithmetic",
+        "palette discipline"
+      ]
     },
     "ui": {
       "score": 7.8,
@@ -1276,7 +1298,7 @@
     }
   ],
   "openIssues": [
-    "Renderer art polish, all three measured and screenshotted (logs/deep-deep/): (1) the crawler’s DIE_B body is 0.90 tiles tall against 0.65 standing — 137%, where every other kind falls to 42-69% — so a dead crawler reads as a slab of meat, and remains are now permanent; (2) the Gorger is salmon-pink with no limbs, and it is the one creature whose job is dread; (3) the Pilferer holds a T-pose on its walking frames.",
+    "RENDERER SCORED 6.0 AND DOES NOT PASS (threshold 8.5). The four high issues are in modules.renderer.issues: the Gorger ships coral because no purple survives the warm colormap; its head is inside its torso and its front and back are 82% the same silhouette; the crawler corpse is 129% of its standing height and 30% taller than the dead Gorger; and the eyes-first-out-of-the-dark promise is dead content for 3 of 4 kinds.",
     "tools/verify.mjs (the ~8 min autopilot run) has NOT been run for this wave; its autopilot does not fight, dig or find chambers, so it would only cover the Classic path in any case.",
     "The amaze-gauntlet critics have not scored this wave: no module has been re-scored since the Deep wave landed.",
     "populate.js and feasibility.test.mjs measure the oil gap with slightly different reachability definitions, so they report numbers a few tiles apart. Both pass their own (stricter) bound and the campaign has a 70% torch reserve at its worst point, but the two should be reconciled so validate-mazes and feasibility.test.mjs report the same figure.",
