@@ -121,14 +121,19 @@ export function breakWall(state, tx, ty, by, silent) {
   const idx = ty * w + tx;
   const was = maze.tiles[idx];
   if (was === TILE.FLOOR) return false;
+  // A wall the floor cannot REMEMBER breaking must not break. `state.breaks` is what the save, the
+  // renderer's resync and the map all key on, so a break past the cap would open a hole that closes
+  // itself on continue, never re-lights, and never reaches the map — three silent divergences from
+  // one overflow. Refusing is the only answer that keeps the world and its record the same thing.
+  if (!Array.isArray(state.breaks)) state.breaks = [];
+  if (state.breaks.length >= DEEP.MAX_BREAKS) return false;
   maze.tiles[idx] = TILE.FLOOR;
 
   const torches = level.torches;
   for (let k = torches.length - 1; k >= 0; k--) {
     if (torches[k].x === tx && torches[k].y === ty) torches.splice(k, 1);
   }
-  if (!Array.isArray(state.breaks)) state.breaks = [];
-  if (state.breaks.length < DEEP.MAX_BREAKS) state.breaks.push(idx);
+  state.breaks.push(idx);
   if (silent === true) return true;
 
   const secret = was === TILE.CRACKED || was === TILE.CRUMBLING;
@@ -161,7 +166,8 @@ export function strikeWall(state) {
 
 /**
  * Spend a pickaxe on the wall ahead. Emits `dig` either way, so the composition root can say why
- * nothing happened: `'empty'` no pickaxe, `'reach'` no wall close enough, `'edge'` the outer wall.
+ * nothing happened: `'empty'` no pickaxe, `'reach'` no wall close enough, `'edge'` the outer wall,
+ * `'full'` this floor has already been broken `DEEP.MAX_BREAKS` times.
  * @param {SimState} state
  * @returns {boolean} true when a wall fell
  */
@@ -178,8 +184,9 @@ export function digWall(state) {
   }
   const hx = wallHit.x;
   const hy = wallHit.y;
+  const full = Array.isArray(state.breaks) && state.breaks.length >= DEEP.MAX_BREAKS;
   if (!breakWall(state, wallHit.tx, wallHit.ty, 'pick')) {
-    state.events.push({ type: 'dig', ok: false, why: 'edge', x: hx, y: hy });
+    state.events.push({ type: 'dig', ok: false, why: full ? 'full' : 'edge', x: hx, y: hy });
     return false;
   }
   run.picks--;

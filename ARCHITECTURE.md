@@ -1614,7 +1614,7 @@ every new `RenderView`/`GameState` field reads as its empty default there.
 | 2 | **Carrion** | from `DEEP.CARRION_FROM` the floor is seeded with bodies the player did not make — the breadcrumb lies, and then the Gorger explains why |
 | 3 | **The Gorger** (`'gorger'`) | huge, slow, heavy. It **hunts the other creatures** and feeds on them, and the player hears it long before they see it: `derived.dread` |
 | 4 | **The Pilferer** (`'thief'`) | small and quick. Its strike does no damage: it **takes the torch and runs**, leaving `view.light × DEEP.THIEF.DARK_LIGHT` and a flame bobbing away down the corridor |
-| 5 | **The pickaxe** (`'pick'` item, `'dig'` action) | single use: knocks the wall ahead into floor |
+| 5 | **The pickaxe** (`'pick'` item, `'dig'` action) | single use: knocks the wall ahead into floor. **Only ever found inside a secret chamber** — the floor used to scatter 3–6 against a carry cap of 3, and three greedy digs cut the route by a median 45 % in a game whose tension is the length of the route |
 | 6 | **Spiked walls** (`TILE.SPIKED`) | solid; running into one costs `DEEP.SPIKE_DAMAGE` |
 | 7 | **Secret chambers** (`TILE.CRACKED`) | a dead-end branch sealed behind a cracked wall the sword can break; always holds a flask, gems and sometimes a pickaxe |
 
@@ -1678,8 +1678,16 @@ population.
   `PREY_SCAN_S` it picks the nearest living non-gorger inside `PREY_TILES` with line of sight, seeks
   it with the same wall-sliding move, and kills it on contact — `{type:'predation', kind, x, y}`,
   no score, no purse — then `feed`s for `FEED_SECONDS`. O(gorgers × MAX_ENEMIES) on a scan step,
-  both constants. `derived.dread` (0..1) is the proximity of the nearest living gorger inside
-  `DEEP.DREAD_TILES`, **awake or not** — that is the point of it. A Gorger that is **busy**
+  both constants. A hunt that stops getting closer to its prey for `DEEP.PREY_GIVE_UP` is given up,
+  and the Gorger then stops hunting for `PREY_SCAN_S × 4` — without that it re-locked the same
+  unreachable creature on the next scan and stayed *busy*, which is to say deaf, for ever.
+  **The tableau is staged at level build** (`stageFeeder`): a Gorger seeks with wall sliding and
+  §4.11 forbids pathfinding, so it closes on prey down its own corridor and essentially never
+  across a labyrinth — measured, live hunting fired on 3 % of walked floors at `PREY_TILES` 6 and
+  7 % at 16. So every floor that has a Gorger and carrion **opens** with one hunched over a body,
+  and live hunting is the bonus on top. `derived.dread` (0..1) is the proximity of the nearest
+  living gorger inside `DEEP.DREAD_TILES`, **awake or not** — that is the point of it.
+  A Gorger that is **busy**
   (stalking or feeding) only notices the player inside `DEEP.BUSY_WAKE_TILES` (5) rather than
   `WAKE_TILES` (16): creatures notice by line of sight alone, so without this nobody could ever
   watch one feed — `tools/shot-deep.mjs` found that when its "gorger feeding" shot refused to be taken.
@@ -1699,10 +1707,16 @@ population.
   `DEEP.SECRET_SCORE × level`), `strikeWall(state)` is the sword meeting `CRACKED → CRUMBLING →`
   broken (`{type:'wallHit', x, y}` on the first blow), `digWall(state)` spends `run.picks` on any
   non-border wall inside `DEEP.DIG_REACH` (`{type:'dig', ok, why, x, y}` — `why` is `'empty'`,
-  `'reach'` or `'edge'` on a refusal, so the notice can say which), and `spikedContact(state,
+  `'reach'`, `'edge'` or `'full'` on a refusal, so the notice can say which; `'full'` is the floor
+  having already spent its `DEEP.MAX_BREAKS`, and a wall the floor cannot RECORD breaking does not
+  break, because the save, the renderer's resync and the map all key on that list), and
+  `spikedContact(state,
   blocked)` answers whether the wall that just stopped the body is `SPIKED`. Spikes hurt through
   the same `hurtPlayer` a creature's blow does — i-frames, shake, hitstop — as
-  `{type:'playerHit', kind:'spikes', …}`, so every piece of hurt feedback is inherited.
+  `{type:'playerHit', kind:'spikes', …}`, so every piece of hurt feedback is inherited. A body held
+  against the spikes is wounded again every `DEEP.SPIKE_TICK_S`: the collision solver zeroes the
+  velocity on contact, so without the re-tick a player could stand in them indefinitely for one
+  wound — and a measured descent of 168 floors took **zero** spike hits at the first damage number.
 - `RunStats` gains `picks` (carried between floors, capped `DEEP.MAX_PICKS`) and `torchStolen`;
   `GameState` gains `breaks:number[]` (this floor's broken tiles — a fresh array per level, like
   `marks`); `Derived` gains `dread`. `InputAction` gains `'dig'`; `ItemKind` gains `'pick'`.

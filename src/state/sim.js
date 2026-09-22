@@ -153,6 +153,8 @@ const BASE_PERKS = Object.freeze(computePerks(null));
  * @property {number} drain        the level's fuel drain multiplier (`balance.drainRate` × Slow Wick)
  * @property {number} flaskBase    a flask's base value on this level (`oilFuel` of the base tank), or 0
  *   for "derive it from `run.fuelMax`" (a state installed without `levelReady`)
+ * @property {number} spikeTick    seconds until a body still pressed into spikes is wounded again
+ *   (§4.13); 0 whenever the body is not touching any
  * @property {number} tileHash     FNV-1a of the floor AS BUILT, taken by `levelReady` before any wall
  *   can be broken (§4.13) — the fingerprint a mid-level save must carry. 0 = not recorded
  * @property {number} scrollIdx    index of this level's map scroll in `levelData.items`, or −1
@@ -260,6 +262,7 @@ export function createSimScratch() {
     flaskBase: 0,
     scrollIdx: -1,
     tileHash: 0,
+    spikeTick: 0,
     attackHeld: false,
     hitStop: 0,
     gridFor: null,
@@ -307,6 +310,7 @@ export function resetSimScratch(sim) {
   sim.flaskBase = 0;
   sim.scrollIdx = -1;
   sim.tileHash = 0;
+  sim.spikeTick = 0;
   sim.attackHeld = false;
   sim.hitStop = 0;
   // Drops the reference to the previous level's data — and forces a rebuild before the next query.
@@ -1476,14 +1480,40 @@ export function stepPlayingBody(state, input) {
       p.shake = sh > 1 ? 1 : sh;
       state.events.push({ type: 'bump', strength });
     }
-    // Spiked walls (New Descent, §4.13). Gated on the speed the wall ABSORBED, so brushing along
-    // spikes while rounding a corner costs nothing and running into them does; and on the mode
-    // first, so a Classic Descent step pays one string compare on a step it was already blocked.
-    if (state.mode === 'combat' && lost >= DEEP.SPIKE_MIN_SPEED && run.iframes <= 0) {
+    // Spiked walls (New Descent, §4.13). Gated on the mode first, so a Classic Descent step pays
+    // one compare on a step it was already blocked.
+    //
+    // TWO ways to be wounded, because one was not enough. The first is the impact: the speed the
+    // wall ABSORBED clears `SPIKE_MIN_SPEED`, so running in hurts and brushing along while
+    // rounding a corner does not. The second is STAYING there: the solver zeroes the velocity on
+    // contact, so a player holding forward into the spikes never clears the speed gate again and
+    // used to stand in them indefinitely for 8 points. `spikeTick` re-wounds at a fixed cadence
+    // while the body is still pressed in, which is what makes "don't stand there" a rule the wall
+    // can teach.
+    if (state.mode === 'combat') {
       const lx = _move[2];
       const ly = _move[3];
-      if (spikedContact(state, blocked, lx > 0 ? 1 : lx < 0 ? -1 : 0, ly > 0 ? 1 : ly < 0 ? -1 : 0)) {
-        hurtPlayer(state, DEEP.SPIKE_DAMAGE, 'spikes', p.x + (lx > 0 ? 0.5 : lx < 0 ? -0.5 : 0), p.y + (ly > 0 ? 0.5 : ly < 0 ? -0.5 : 0));
+      const sx = lx > 0 ? 1 : lx < 0 ? -1 : 0;
+      const sy = ly > 0 ? 1 : ly < 0 ? -1 : 0;
+      const pressed = spikedContact(state, blocked, sx, sy);
+      if (!pressed) {
+        // Not touching any: disarm. `spikeTick` is 0 for a body that has never run into spikes, and
+        // that zero is what keeps creeping up to them free — the re-tick below only ever runs
+        // once an IMPACT has armed it.
+        sim.spikeTick = 0;
+      } else if (sim.spikeTick <= 0) {
+        // First contact this session. Only an impact wounds; a slow lean arms nothing.
+        if (lost >= DEEP.SPIKE_MIN_SPEED && run.iframes <= 0) {
+          sim.spikeTick = DEEP.SPIKE_TICK_S;
+          hurtPlayer(state, DEEP.SPIKE_DAMAGE, 'spikes', p.x + sx * 0.5, p.y + sy * 0.5);
+        }
+      } else {
+        // Still pressed in after an impact: pay again, at a fixed cadence.
+        sim.spikeTick -= dt;
+        if (sim.spikeTick <= 0 && run.iframes <= 0) {
+          sim.spikeTick = DEEP.SPIKE_TICK_S;
+          hurtPlayer(state, DEEP.SPIKE_DAMAGE, 'spikes', p.x + sx * 0.5, p.y + sy * 0.5);
+        }
       }
     }
   }

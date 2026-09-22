@@ -1671,19 +1671,39 @@ export const COMBAT = Object.freeze({
    * The Gorger (§4.13): huge, slow and very hard to kill. It out-reaches the sword and hits for
    * nearly a third of a health bar, but it telegraphs for most of a second — it is a thing to get
    * out of the way of, and the reason to is audible long before it is visible (`DEEP.DREAD_TILES`).
-   * 260 hp is eleven clean swings at level 3: killable, by a player who has decided to.
+   * 260 hp is 11 clean swings flat, and 13 at level 3 once `hpMult` (1.2) is applied: killable, by
+   * a player who has decided to. (The first version of this comment said 11 *at level 3*, which
+   * forgot the multiplier — a critic checked the arithmetic.)
    */
   GORGER: Object.freeze({
     hp: 260,
     speed: 1.05,
     radius: 0.42,
     reach: 1.5,
-    damage: 30,
+    /**
+     * 20, not 30. Measured against two player policies at six depths, 15 fights each: standing and
+     * trading killed it at level 3 with 34–43 hp left and **died 13/15 at level 4 and 15/15 from
+     * level 7 down**, while backing off on the telegraph finished **every single fight at 100 hp**,
+     * even cornered in a confirmed dead end. That is not a fight, it is a quiz with one question.
+     * The answer is `LUNGE` below — which makes the blow land on someone who backpedals — and a
+     * damage number that is a cost rather than a third of the bar.
+     */
+    damage: 20,
     windUp: 0.85,
     strike: 0.2,
     recover: 1.35,
     stagger: 0.3,
     score: 5,
+    /**
+     * How much faster it moves during its 0.2 s strike window, as a multiple of `speed`.
+     *
+     * The Gorger is slow on purpose, and that is exactly why a backpedal used to beat it for free:
+     * 0.85 s of telegraph is plenty of warning, and a 1.05 t/s body can never catch a 3.2 t/s one.
+     * The lunge closes the distance ON THE FRAME THE BLOW LANDS, so the tell now means "move", not
+     * "step back once and you are safe" — the counterplay becomes timing a gap instead of knowing
+     * a fact. Only the Gorger has it; it is the reason it is frightening rather than slow.
+     */
+    lunge: 7,
   }),
 
   /**
@@ -1694,9 +1714,20 @@ export const COMBAT = Object.freeze({
    * chase reels in over a corridor or two is a game.
    */
   THIEF: Object.freeze({
-    hp: 44,
+    /**
+     * 110, not 44. At 44 it was **two swings**, and it steals from 1.17 tiles — inside the sword's
+     * 1.55 reach — so a reflexive counter-swing killed it before it cleared a single tile. Measured
+     * over 120 chases per reaction time, the crisis lasted a median of **1.9 s** and cost 1.8 % of
+     * a tank. The wave's most striking idea was a flicker. Five swings makes the counter-swing the
+     * start of a chase instead of the end of one.
+     */
+    hp: 110,
     speed: 2.9,
-    fleeSpeed: 2.8,
+    /**
+     * 3.05, still under the player's 3.2: catchable, but the gap now closes over a corridor or two
+     * rather than over one tile, so the dark is a state you have to play in and not a blink.
+     */
+    fleeSpeed: 3.05,
     radius: 0.24,
     reach: 0.95,
     damage: 5,
@@ -1735,10 +1766,40 @@ export const DEEP = Object.freeze({
   DREAD_TILES: 15,
   /** A sleeping Gorger only hunts inside this radius of the player: nobody witnesses the rest. */
   ACTIVE_TILES: 24,
-  /** How far it notices prey, how often it looks, and how long it feeds on a kill. */
-  PREY_TILES: 6,
+  /**
+   * How far a Gorger notices prey.
+   *
+   * TUNED AGAINST THE MEASURED DISTRIBUTION, not against an intuition. At 6 tiles the headline
+   * behaviour of the whole creature almost never happened: 168 real floors produced **4**
+   * predations, none of them within 10 tiles of the player, and the `predation` cue, the feeding
+   * art and `BUSY_WAKE_TILES` were all dead content. The reason is one measurement nobody had
+   * made — the distance from a Gorger to the nearest thing it could eat, at spawn:
+   *
+   * | floor | min | p25 | med | p75 | max | within 6 | within 16 |
+   * |-------|-----|-----|-----|-----|-----|----------|-----------|
+   * | 3     | 2.0 | 4.5 | 7.2 | 8.5 |15.6 | 43 %     | 100 %     |
+   * | 5     | 0.0 | 6.0 | 8.2 |10.0 |16.5 | 27 %     | 97 %      |
+   * | 8     | 2.8 | 8.2 |12.2 |16.5 |38.5 | 15 %     | 75 %      |
+   * | 12    | 2.0 |11.3 |20.9 |30.1 |69.9 | 7 %      | 36 %      |
+   * | 20    | 5.7 |15.6 |25.6 |36.7 |76.0 | 1 %      | 28 %      |
+   *
+   * 6 was below the *minimum* at most depths. 16 is at or past the median for the floors where a
+   * player first meets a Gorger (3–8), which is where the lesson has to land; past floor 12 the
+   * labyrinth is simply too big and too thinly populated for a predator to find company often, and
+   * that is honest rather than broken. Hunting is still bounded by `ACTIVE_TILES`, so nothing here
+   * costs anything on a floor the player is nowhere near.
+   */
+  PREY_TILES: 16,
   PREY_SCAN_S: 0.5,
   FEED_SECONDS: 5,
+  /**
+   * Seconds of a hunt that is getting nowhere before the Gorger gives its prey up.
+   *
+   * A lock with no expiry is a lock for ever: measured, a Gorger that chose prey across a one-tile
+   * partition was still hunting it 30 s later having moved 0.080 tiles — and a *locked* Gorger is
+   * also a busy one, so it stayed deaf to a player standing in plain sight 10 tiles away.
+   */
+  PREY_GIVE_UP: 4,
   /** Hunting pace, as a fraction of its chase speed: it ambles toward food, it does not charge. */
   HUNT_SPEED: 0.85,
   /**
@@ -1768,10 +1829,19 @@ export const DEEP = Object.freeze({
   }),
 
   // ── Walls ───────────────────────────────────────────────────────────────────────────────────
-  /** Health a spiked wall takes, and the speed INTO the wall (tiles/s) below which it takes none —
-   * brushing along spikes while turning a corner is not running into them. */
-  SPIKE_DAMAGE: 8,
+  /**
+   * Health a spiked wall takes, and the speed INTO the wall (tiles/s) below which it takes none —
+   * brushing along spikes while turning a corner is not running into them.
+   *
+   * 20, not 8: at 8 a spiked wall cost **less than one oil flask heals** (`HEAL_PER_OIL` 9), and a
+   * measured descent of 168 floors took **zero** spike hits, because the velocity is zeroed on
+   * contact and nothing re-tests. The re-tick below is the other half — a body held against the
+   * spikes keeps paying, at a fixed cadence, so "don't stand there" is a rule the wall teaches.
+   */
+  SPIKE_DAMAGE: 20,
   SPIKE_MIN_SPEED: 1.1,
+  /** Seconds between further wounds while the body stays pressed into the spikes. */
+  SPIKE_TICK_S: 1,
   /** How far the pickaxe reaches, tiles, and the DDA's cell budget for that ray. */
   DIG_REACH: 1.6,
   DIG_MAX_CELLS: 4,
@@ -1789,7 +1859,16 @@ export const DEEP = Object.freeze({
   SPIKES_FROM: 2,
   SPIKE_CELLS: 22,
   SPIKE_MAX: 320,
-  PICKS_FROM: 2,
+  /**
+   * Loose pickaxes scattered outside the chambers: **none**.
+   *
+   * The floor used to generate 3.2–6.5 of them against a carry cap of 3, so from floor 2 the player
+   * was permanently full and walked past the rest. And three digs, placed greedily, cut the
+   * start→exit route by a measured 18–87 % (median ≈ 45 %) — in a game whose entire tension is
+   * whether the torch can pay for the route. The pickaxe is now **only** found in a secret chamber,
+   * which is the thing it was introduced to reward: you get one for opening a wall you had to find.
+   */
+  PICKS_FROM: 99,
 });
 
 /**

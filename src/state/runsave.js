@@ -556,11 +556,26 @@ export function applyMid(state, mid) {
   const tx = Math.floor(mid.x);
   const ty = Math.floor(mid.y);
   // …counting a wall this save broke as floor: the player may well be standing in the gap.
+  //
+  // The breaks are VALIDATED IN FULL before a single tile is touched. This function's contract is
+  // "false — and nothing touched", and the first version broke that: it restored the list and only
+  // then tested the pose, so a save naming a border tile left real holes in a floor it had just
+  // refused, and the caller's "starting it fresh" handed the player a level the generator never
+  // made. Nothing before this point mutates, so validating here is enough.
   const under = ty * maze.width + tx;
   if (tx < 0 || ty < 0 || tx >= maze.width || ty >= maze.height) return false;
-  if (maze.tiles[under] !== TILE.FLOOR && !(Array.isArray(mid.breaks) && mid.breaks.includes(under))) return false;
-  restoreBreaks(state, mid.breaks);
-  if (maze.tiles[under] !== TILE.FLOOR) return false; // named the outer ring: never opened
+  const breaks = Array.isArray(mid.breaks) ? mid.breaks : [];
+  for (let i = 0; i < breaks.length; i++) {
+    const idx = breaks[i];
+    const bx = idx % maze.width;
+    const by = (idx - bx) / maze.width;
+    // Interior, and a wall in the level as built — a break naming open floor or the outer ring is
+    // a save describing a level this generator did not produce.
+    if (bx <= 0 || by <= 0 || bx >= maze.width - 1 || by >= maze.height - 1) return false;
+    if (maze.tiles[idx] === TILE.FLOOR) return false;
+  }
+  if (maze.tiles[under] !== TILE.FLOOR && !breaks.includes(under)) return false;
+  restoreBreaks(state, breaks);
 
   for (let i = 0; i < items.length; i++) items[i].taken = taken[i] === 1;
   explored.set(seen);

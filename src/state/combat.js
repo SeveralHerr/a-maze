@@ -35,7 +35,7 @@
  * labyrinth to reach you is not a monster a torch-lit corridor game wants.
  */
 
-import { TILE } from '../maze/constants.js';
+import { TILE, DIR_DX, DIR_DY } from '../maze/constants.js';
 import { TAU, clamp01 } from '../core/math.js';
 import { createRng } from '../core/rng.js';
 import { COMBAT, DEEP, PLAYER, combatParams, deepSpawns, enemyStats } from './balance.js';
@@ -151,6 +151,9 @@ function createEnemy(id) {
     prey: -1,
     carry: false,
     back: -1,
+    // Whether the open swing has already landed, for a creature whose blow resolves across its
+    // whole strike window rather than on one frame (a lunger, §4.13).
+    struck: false,
   };
 }
 
@@ -297,6 +300,60 @@ export function spawnEnemies(state) {
       e.st = /** @type {EnemyState} */ (ST_DEAD);
       e.t = COMBAT.CORPSE_SECONDS;
     }
+  }
+  stageFeeder(list, maze, w);
+}
+
+/**
+ * Put one Gorger over one body, at level build, so the player can actually come across the scene.
+ *
+ * **Why this is staged rather than simulated.** A Gorger hunts by seeking with wall sliding — §4.11
+ * forbids pathfinding outright, and rightly — so it can close on prey a few tiles away down the
+ * same corridor and essentially never on prey across a labyrinth. Measured over 96 walked floors,
+ * live hunting produced a predation on 3 % of them at `PREY_TILES` 6, and 7 % at 16 with the sight
+ * test dropped: the creature's whole reason for existing was something almost nobody would see.
+ *
+ * Raising the radius further would not fix it, because the binding constraint is the WALK, not the
+ * noticing. So the floor opens with the tableau already composed: a body, and the thing that made
+ * it hunched over it. The player still has to find it — and because `huntPrey` only runs inside
+ * `DEEP.ACTIVE_TILES`, the feed timer does not start until they are near, so the scene is still
+ * there whenever they arrive. Live hunting stays exactly as it was and remains the bonus.
+ *
+ * Deterministic (it reads the pool the seeded loop above just filled, and picks the first of each),
+ * O(pool) once per level, and a no-op on a floor with no Gorger or no carrion.
+ * @param {Enemy[]} list
+ * @param {import('../core/types.js').Maze} maze
+ * @param {number} w tile columns
+ * @returns {void}
+ */
+function stageFeeder(list, maze, w) {
+  /** @type {Enemy|null} */
+  let gorger = null;
+  /** @type {Enemy|null} */
+  let body = null;
+  for (let i = 0; i < list.length; i++) {
+    const e = list[i];
+    if (gorger === null && e.kind === 'gorger' && e.st !== ST_DEAD) gorger = e;
+    else if (body === null && e.st === ST_DEAD && e.hp === 0) body = e;
+    if (gorger !== null && body !== null) break;
+  }
+  if (gorger === null || body === null) return;
+  // A floor tile beside the Gorger for the body to lie on; if it is walled in on all four sides
+  // (it cannot be — it spawned on floor) the scene is simply not staged.
+  const gx = Math.floor(gorger.x);
+  const gy = Math.floor(gorger.y);
+  for (let d = 0; d < 4; d++) {
+    const bx = gx + DIR_DX[d];
+    const by = gy + DIR_DY[d];
+    if (maze.tiles[by * w + bx] !== TILE.FLOOR) continue;
+    body.x = bx + 0.5;
+    body.y = by + 0.5;
+    body.px = body.x;
+    body.py = body.y;
+    gorger.st = /** @type {EnemyState} */ (ST_FEED);
+    gorger.t = 0;
+    gorger.angle = Math.atan2(body.y - gorger.y, body.x - gorger.x);
+    return;
   }
 }
 
@@ -650,7 +707,12 @@ export function stepCombat(state) {
         // Lost them: back to sleep, facing where they went.
         e.awake = false;
         e.st = /** @type {EnemyState} */ (ST_IDLE);
-        e.t = 0;
+        // A Pilferer that got clean away with the torch has not forgotten it is holding one: it
+        // goes to ground the way a tired one does, so `REST_SECONDS` and `carrierSpooked` govern
+        // when it bolts again. Zeroing `t` here (the ordinary path) also handed it a fresh
+        // `TIRE_SECONDS` every time it broke line of sight, which in a maze is constantly.
+        if (e.carry === true) e.cool = DEEP.THIEF.REST_SECONDS;
+        else e.t = 0;
         continue;
       }
     }
@@ -698,8 +760,12 @@ function stepEnemy(state, e, dt, dx, dy, d2, sees) {
       // The blow lands on the frame the strike opens. Reach is measured from body edge to body
       // edge, and a player who has already stepped out of it is missed — which is what makes the
       // long telegraph of a wraith a thing you can answer by moving.
+      e.struck = false;
+      // A LUNGING creature resolves its blow during the strike window rather than on the frame it
+      // opens, because the lunge is what carries the blow to the player — testing the reach first
+      // measured the gap the lunge exists to close, and the lunge was decoration.
       const reach = stats.reach + PLAYER.RADIUS;
-      if (d2 <= reach * reach && sees) {
+      if (/** @type {{lunge?:number}} */ (stats).lunge === undefined && d2 <= reach * reach && sees) {
         // The Pilferer's blow takes the torch instead of health (§4.13) — unless it is already
         // gone, or the player is inside the invulnerability a hit just bought them.
         if (e.kind === 'thief' && state.run.torchStolen !== true) {
@@ -707,11 +773,35 @@ function stepEnemy(state, e, dt, dx, dy, d2, sees) {
         } else {
           damagePlayer(state, e);
         }
+        e.struck = true;
       }
     }
     return;
   }
   if (st === ST_STRIKE) {
+    // A creature with a `lunge` throws its weight forward through the strike window (§4.13). Only
+    // the Gorger has one, and it is the whole reason its telegraph means something: 0.85 s of
+    // warning against a body that moves at a third of the player's speed was answerable by walking
+    // backwards, every time, from any position — measured, a backpedalling player finished 15/15
+    // fights at full health at every depth. The lunge does not re-resolve the blow (that landed on
+    // the frame the strike opened); it closes the gap the blow was aimed through, so stepping back
+    // one pace is no longer a complete answer and timing the gap is.
+    const lunge = /** @type {{lunge?:number}} */ (stats).lunge;
+    if (lunge !== undefined) {
+      const d = Math.sqrt(d2);
+      if (d > 1e-6 && sees) {
+        const v = stats.speed * lunge;
+        moveEnemy(state, e, (dx / d) * v, (dy / d) * v, dt);
+      }
+      // …and the blow lands on the first frame of the window the lunge brings it into reach on.
+      const reach = stats.reach + PLAYER.RADIUS;
+      const nx = state.player.x - e.x;
+      const ny = state.player.y - e.y;
+      if (e.struck !== true && sees && nx * nx + ny * ny <= reach * reach) {
+        damagePlayer(state, e);
+        e.struck = true;
+      }
+    }
     if (e.t >= stats.strike) {
       e.st = /** @type {EnemyState} */ (ST_RECOVER);
       e.t = 0;

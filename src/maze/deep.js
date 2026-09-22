@@ -60,8 +60,13 @@ export const MIN_ROOM_CELLS = 2;
 /** Tiles (Euclidean) around the start kept free of seals, spikes and loose pickaxes. */
 export const DEEP_CLEAR_TILES = 6;
 
-/** Chance a chamber after the floor's first also holds a pickaxe. */
-export const LATER_PICK_CHANCE = 0.35;
+/**
+ * Chance a chamber after the floor's **first** also holds a pickaxe: none.
+ *
+ * With 2–12 chambers a floor, a 35 % chance handed out 3.2–6.5 pickaxes against a carry cap of 3,
+ * so the tool stopped being a find. One per floor, in the first chamber opened, keeps it one.
+ */
+export const LATER_PICK_CHANCE = 0;
 
 /** Hard caps: anything larger is a caller bug (a NaN that floored to a huge number). */
 const MAX_SECRETS = 64;

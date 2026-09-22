@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import { createInitialState, reducer } from './game.js';
 import { COMBAT, DEEP, combatParams, deepParams, deepSpawns, enemyStats, levelParams } from './balance.js';
 import { ENEMY_KINDS, ST_DEAD, ST_FEED, ST_FLEE, ST_IDLE } from './combat.js';
-import { snapshotMidLevel, sanitizeRunSave } from './runsave.js';
+import { applyMid, snapshotMidLevel, sanitizeRunSave } from './runsave.js';
 import { buildLevel } from '../maze/level.js';
 import { TILE, DIR_DX, DIR_DY } from '../maze/constants.js';
 
@@ -497,21 +497,36 @@ function faceSpikes(s) {
   return false;
 }
 
-test('spikes: running into them costs health once; leaning on them afterwards costs nothing more', () => {
+test('spikes: running into them wounds, and STAYING in them keeps wounding at a cadence', () => {
+  // The inverse of what this test asserted when the spikes first landed, and deliberately. The
+  // promise then was "one wound per impact, however long you hold the key" — and that made a
+  // spiked wall cost 8 hp, less than one flask heals, for standing in it indefinitely. A measured
+  // descent of 168 floors took ZERO spike hits. The promise moved (§4.13), so the assertion moved
+  // with it instead of being deleted.
   const s = run('combat', 2);
   clearFloor(s);
   assert.ok(faceSpikes(s), 'found a spiked wall at the end of a run-up');
   const hp = s.run.hp;
+  s.run.hpMax = 10000; // enough bar to measure a cadence against
+  s.run.hp = 10000;
   /** @type {any[]} */
   const hits = [];
-  for (let i = 0; i < 240; i++) {
+  const seconds = 4;
+  for (let i = 0; i < 60 * seconds; i++) {
     tick(s, 1, [], { moveY: 1 });
     hits.push(...events(s, 'playerHit'));
   }
-  assert.equal(hits.length, 1, 'one wound for one impact, however long the key is held');
-  assert.equal(hits[0].kind, 'spikes');
-  assert.equal(hits[0].damage, DEEP.SPIKE_DAMAGE);
-  assert.equal(s.run.hp, hp - DEEP.SPIKE_DAMAGE);
+  for (const h of hits) {
+    assert.equal(h.kind, 'spikes');
+    assert.equal(h.damage, DEEP.SPIKE_DAMAGE);
+  }
+  // One on impact plus one per `SPIKE_TICK_S` held against them — and the i-frames (0.55 s) mean
+  // the cadence cannot run faster than the wall says.
+  const want = Math.floor(seconds / DEEP.SPIKE_TICK_S);
+  assert.ok(hits.length >= want - 1 && hits.length <= want + 2, `${hits.length} wounds over ${seconds}s at a ${DEEP.SPIKE_TICK_S}s cadence`);
+  assert.equal(s.run.hp, 10000 - hits.length * DEEP.SPIKE_DAMAGE);
+  assert.ok(DEEP.SPIKE_DAMAGE > COMBAT.HEAL_PER_OIL, 'a spiked wall costs more than a flask mends, or it is not a hazard');
+  assert.ok(hp > 0);
 });
 
 test('spikes: creeping up to them is safe — it is the speed the wall absorbs that wounds', () => {
@@ -521,6 +536,113 @@ test('spikes: creeping up to them is safe — it is the speed the wall absorbs t
   const hp = s.run.hp;
   for (let i = 0; i < 900; i++) tick(s, 1, [], { moveY: 0.2 });
   assert.equal(s.run.hp, hp, `crept in at ${(0.2 * 3.2).toFixed(2)} tiles/s, under SPIKE_MIN_SPEED ${DEEP.SPIKE_MIN_SPEED}`);
+});
+
+// ─── The findings a critic measured, kept measured ───────────────────────────────────────────
+
+test('gorger: every floor that has one OPENS with it hunched over a body', () => {
+  // The creature's headline behaviour used to be something almost nobody saw: a Gorger seeks with
+  // wall sliding and `src/state/combat.js` forbids pathfinding, so it can close on prey down its
+  // own corridor and essentially never across a labyrinth. Measured over 96 walked floors, live
+  // predation fired on 3% of them. The tableau is therefore composed at level build, and THAT is
+  // what this gate holds: a player who finds the Gorger finds it eating.
+  let floors = 0;
+  let staged = 0;
+  for (const lv of [3, 5, 8, 12]) {
+    for (let seed = 1; seed <= 6; seed++) {
+      const s = run('combat', lv, seed * 7919);
+      const want = deepSpawns(lv);
+      if (want.gorgers === 0 || want.carrion === 0) continue;
+      floors++;
+      const g = s.enemies.find((/** @type {any} */ e) => e.kind === 'gorger' && e.st === ST_FEED);
+      if (!g) continue;
+      const body = s.enemies.find((/** @type {any} */ e) => e.st === ST_DEAD && Math.hypot(e.x - g.x, e.y - g.y) < 1.6);
+      if (body) staged++;
+    }
+  }
+  assert.ok(floors >= 20, `the sample is real (${floors} floors)`);
+  assert.equal(staged, floors, 'every floor with a Gorger and carrion opens with the scene composed');
+});
+
+test('gorger: a hunt that gets nowhere is given up, and the hunter goes back to noticing people', () => {
+  const s = run('combat', 3);
+  clearFloor(s);
+  // A straight run the player can stand down, so the wake test is about hearing and not about
+  // whether a sight line happens to exist.
+  const c = corridor(s, 9);
+  const g = summon(s, 0, 'gorger', c.x + 0.5, c.y + 0.5);
+  // Prey it can never reach: parked inside the rock in the maze's sealed corner.
+  const prey = summon(s, 1, 'crawler', 0.5, 0.5);
+  prey.px = prey.x;
+  prey.py = prey.y;
+  g.prey = 1;
+  g.lkx = Math.hypot(prey.x - g.x, prey.y - g.y);
+  // Nine tiles down the corridor: inside the ordinary 16-tile wake radius, far outside the 5-tile
+  // radius a BUSY one uses — so this distance is exactly the difference the fix is about.
+  const px = c.x + 0.5 + DIR_DX[c.d] * 9;
+  const py = c.y + 0.5 + DIR_DY[c.d] * 9;
+  place(s, px, py, Math.atan2(-DIR_DY[c.d], -DIR_DX[c.d]));
+  tick(s, 30);
+  assert.equal(g.awake, false, 'while it is hunting it does not notice a player nine tiles off');
+  tick(s, Math.ceil((DEEP.PREY_GIVE_UP + 0.5) * 60));
+  assert.equal(g.prey, -1, 'the lock expired');
+  // …and with the lock gone it is an ordinary creature again, and hears them.
+  place(s, px, py, Math.atan2(-DIR_DY[c.d], -DIR_DX[c.d]));
+  tick(s, 6);
+  assert.equal(g.awake, true, 'a Gorger that gave up hunting is not deaf any more');
+});
+
+test('thief: the torch is gone for long enough to be a state you play in', () => {
+  // It was 1.9 s at 44 hp and 2.8 tiles/s — two swings and a tile. These are the two numbers that
+  // made it a flicker, so these are the two the gate holds.
+  const stats = /** @type {any} */ (enemyStats('thief'));
+  const swings = Math.ceil(stats.hp / COMBAT.SWING.DAMAGE);
+  assert.ok(swings >= 4, `a carrier takes ${swings} clean swings, so a counter-swing starts a chase`);
+  assert.ok(stats.fleeSpeed < 3.2, 'and it is still slower than the player, so the chase is winnable');
+  assert.ok(stats.fleeSpeed > 2.9, 'but not so slow the gap closes in a tile');
+
+  const s = run('combat', 2);
+  const th = stageTheft(s);
+  // Chase it down, swinging: it must take real time even with a perfect player.
+  let seconds = 0;
+  for (let i = 0; i < 60 * 30 && s.run.torchStolen; i++) {
+    const p = s.player;
+    p.angle = Math.atan2(th.y - p.y, th.x - p.x);
+    tick(s, 1, [], { moveY: 1 });
+    seconds = (i + 1) / 60;
+  }
+  assert.ok(seconds > 2.5, `the dark lasted ${seconds.toFixed(1)} s against a player who reacted instantly`);
+});
+
+test('pickaxe: one a floor, from a chamber — never a pile on the ground', () => {
+  for (const lv of [2, 5, 8, 12]) {
+    for (let seed = 1; seed <= 6; seed++) {
+      const level = deepLevel(lv, seed * 7919);
+      const picks = level.items.filter((/** @type {any} */ it) => it.kind === 'pick');
+      assert.ok(picks.length <= 1, `level ${lv} seed ${seed}: ${picks.length} pickaxes`);
+      // …and the one there is must be behind a seal, which is what makes it a reward.
+      const rooms = new Set(/** @type {any} */ (level).deep.rooms);
+      for (const p of picks) {
+        assert.ok(rooms.has(Math.floor(p.y) * level.maze.width + Math.floor(p.x)), 'a pickaxe is only ever in a chamber');
+      }
+    }
+  }
+});
+
+test('breaks: a wall the floor cannot remember breaking does not break', () => {
+  const s = run('combat', 2);
+  clearFloor(s);
+  s.run.picks = 999;
+  const { tiles, width, height } = s.levelData.maze;
+  // Fill the ledger by hand, then try to dig for real.
+  for (let i = 0; i < DEEP.MAX_BREAKS; i++) s.breaks.push(1);
+  const { wx, wy } = faceInteriorWall(s);
+  tick(s, 1, ['dig']);
+  assert.equal(tiles[wy * width + wx], TILE.WALL, 'the wall stands');
+  assert.equal(s.breaks.length, DEEP.MAX_BREAKS, 'and the ledger did not grow');
+  assert.deepEqual(events(s, 'dig')[0].why, 'full');
+  assert.equal(s.run.picks, 999, 'a refusal spends nothing');
+  assert.ok(height > 0);
 });
 
 // ─── Saved runs ──────────────────────────────────────────────────────────────────────────────
@@ -563,6 +685,26 @@ test('save: broken walls, pickaxes and remains all come back, and the fingerprin
   assert.ok(Math.abs(body.x - victim.x) < 0.02 && Math.abs(body.y - victim.y) < 0.02);
   assert.equal(t.enemies.filter((/** @type {any} */ e) => e.st !== ST_DEAD).length, s.enemies.filter((/** @type {any} */ e) => e.st !== ST_DEAD).length);
   assert.equal(t.run.torchStolen, false);
+
+  // A REJECTED save must leave the level exactly as the generator built it. The first version
+  // restored the breaks and only then tested the pose, so a save naming a border tile left real
+  // holes in a floor it had just refused — and the caller's message says "starting it fresh".
+  {
+    const fresh = /** @type {any} */ (createInitialState());
+    reducer(fresh, { type: 'newGame', seed, mode: 'combat' });
+    fresh.level = 2;
+    reducer(fresh, { type: 'levelReady', data: deepLevel(2, seed) });
+    const before = Array.from(fresh.levelData.maze.tiles);
+    const bad = JSON.parse(JSON.stringify(snapshotMidLevel(s)));
+    bad.mid.breaks = [0, 1, 2, wy * w + wx]; // the border, plus one real break
+    bad.mid.x = 0.5; // …and a pose on the border, so the whole thing must be refused
+    bad.mid.y = 0.5;
+    const cleaned = sanitizeRunSave(bad);
+    assert.ok(cleaned && cleaned.mid, 'the save survives sanitising: the damage is applyMid\'s to refuse');
+    assert.equal(applyMid(fresh, cleaned.mid), false, 'and it is refused');
+    assert.deepEqual(Array.from(fresh.levelData.maze.tiles), before, 'nothing was touched');
+    assert.deepEqual(fresh.breaks, [], 'and no break was recorded');
+  }
 
   // A tampered save cannot mint pickaxes or open the outer wall.
   const forged = JSON.parse(JSON.stringify(snapshotMidLevel(s)));

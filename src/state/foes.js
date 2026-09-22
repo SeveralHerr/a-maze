@@ -19,6 +19,9 @@ import { TILE, DIR_DX, DIR_DY } from '../maze/constants.js';
 import { DEEP, enemyStats } from './balance.js';
 import { ST_DEAD, ST_FEED, ST_FLEE, ST_IDLE, faceToward, moveEnemy, seesPoint } from './combat-prims.js';
 
+/** Tiles CLOSER to the prey that count as progress, resetting the give-up clock. */
+const PROGRESS_TILES = 0.75;
+
 /** @typedef {import('../core/types.js').Enemy} Enemy */
 /** @typedef {import('../core/types.js').EnemyState} EnemyState */
 /** @typedef {import('./sim.js').SimState} SimState */
@@ -183,8 +186,38 @@ export function huntPrey(state, list, e, dt) {
   }
   let q = e.prey >= 0 && e.prey < list.length ? list[e.prey] : null;
   if (q !== null && (q.st === ST_DEAD || q.kind === 'gorger')) q = null;
+  // A lock that is going nowhere has to be given up. Without this a Gorger that picked prey it
+  // cannot reach — across a one-tile partition, say — hunted it for ever: it never re-scanned, so
+  // it never noticed the reachable creature beside it, and because a locked Gorger counts as
+  // *busy* it also stayed near-deaf to the player (`BUSY_WAKE_TILES`, 5 tiles, against an ordinary
+  // creature's 16). Measured before this existed: 30 s locked, 0.080 tiles moved, and the player
+  // walked to 10 tiles in plain sight without being noticed.
+  if (q !== null) {
+    // Progress means GETTING CLOSER TO THE PREY, not moving. The first version measured
+    // displacement from where the hunt started, and a Gorger sliding along the wall of the room
+    // its dinner was walled up in looked busy for ever. `lkx` carries the best distance reached so
+    // far (a Gorger has no "last saw the player" to keep while it is hunting), `hunt` the seconds
+    // since that improved.
+    const pd = Math.sqrt((q.x - e.x) * (q.x - e.x) + (q.y - e.y) * (q.y - e.y));
+    if (pd < e.lkx - PROGRESS_TILES) {
+      e.lkx = pd;
+      e.hunt = 0;
+    } else {
+      e.hunt += dt;
+      if (e.hunt >= DEEP.PREY_GIVE_UP) {
+        q = null;
+        // …and STOP HUNTING FOR A MOMENT. Giving the lock up is not enough on its own: the very
+        // next scan picks the same unreachable creature (it is still the nearest), so the Gorger
+        // cycles through give-up and re-lock and stays *busy* — which is to say deaf, because a
+        // busy one only notices the player inside `BUSY_WAKE_TILES`. The cool-off is a window in
+        // which it has no prey, and a Gorger with no prey hears like anything else.
+        e.cool = DEEP.PREY_SCAN_S * 4;
+      }
+    }
+  }
   if (q === null) {
     e.prey = -1;
+    e.hunt = 0;
     if (e.cool > 0) return;
     e.cool = DEEP.PREY_SCAN_S;
     const maze = level.maze;
@@ -195,12 +228,18 @@ export function huntPrey(state, list, e, dt) {
       const cx = c.x - e.x;
       const cy = c.y - e.y;
       const c2 = cx * cx + cy * cy;
-      if (c2 >= near2 || !seesPoint(maze, e.x, e.y, c.x, c.y)) continue;
+      // No line-of-sight test at ACQUISITION — a predator smells. It was here, and between it and
+      // the 6-tile radius the creature's headline behaviour fired on 4 of 168 floors. The walk
+      // still has to get there, and the walk still slides along walls like everything else.
+      if (c2 >= near2) continue;
       near2 = c2;
       e.prey = i;
     }
     if (e.prey < 0) return;
     q = list[e.prey];
+    // Arm the progress tracker at the distance the hunt begins from.
+    e.lkx = Math.sqrt((q.x - e.x) * (q.x - e.x) + (q.y - e.y) * (q.y - e.y));
+    e.hunt = 0;
   }
   const stats = enemyStats(e.kind);
   const dx = q.x - e.x;
