@@ -371,9 +371,9 @@ const SPIKE_PER_COURSE = 5;
  * where the spike sits across the tile. The centre never quite reaches plumb (`SPIKE_TILT_MIN`),
  * because plumb is where the bottles live.
  */
-const SPIKE_HALF = 2.7;
-const SPIKE_LEN_NEAR = 8;
-const SPIKE_LEN_FAR = 13;
+const SPIKE_HALF = 3;
+const SPIKE_LEN_NEAR = 7;
+const SPIKE_LEN_FAR = 12;
 const SPIKE_TILT = 5;
 const SPIKE_TILT_MIN = 2.4;
 
@@ -528,16 +528,25 @@ function paintShaft(out, k) {
       if (x < X_MIN || x > X_MAX) continue;
       const i = (y << 6) | x;
       if (x < from || x > to) {
-        if (y > k.topY) out[i] = outline;
+        // Outlined on the SHADOW side only. A dark line down both flanks put 38% of every spike's
+        // steel at the ramp's darkest step — and that step is darker (luma 17) than anything the
+        // shadow pass writes (36), so the edge and the cast shadow merged into one black region
+        // with a pale stripe lying on it. That is a chevron, not a cone. The lit flank needs no
+        // line: it is the ramp's palest step against masonry, which separates on value alone.
+        if (y > k.topY && x > to) out[i] = outline;
         continue;
       }
       const u = to === from ? 0 : ((x - from) / (to - from)) * 2 - 1; // −1 lit … +1 turning away
-      // Four bands, and the lit one is the ramp's PALE step rather than its hilite. At 4/2/1 the
+      // Five bands, and the lit one is the ramp's PALE step rather than its hilite. At 4/2/1 the
       // shaft averaged darker than the masonry it is driven through — 51 against 57 on `keep`, 54
       // against 67 on `temple` — so on four of seven tilesets the trap read as a recess in the wall
       // rather than as iron standing out of it. The one thing a spiked tile has to do at the far
       // end of a corridor is look brighter than the wall, and steel in torchlight does.
-      out[i] = steel[u < -0.45 ? 5 : u < 0 ? 4 : u < 0.45 ? 3 : 1];
+      //
+      // Five and not four because the four skipped the ramp's own MIDDLE step entirely: the steel
+      // went 31, 76 with nothing between, so the lit half and the dark half had no join and the
+      // spike read as two stripes. The step that was missing is the one that makes it one object.
+      out[i] = steel[u < -0.5 ? 5 : u < -0.1 ? 4 : u < 0.3 ? 3 : u < 0.66 ? 2 : 1];
     }
   }
   // The point: the brightest texels on the wall, so the eye finds the business end first, and a

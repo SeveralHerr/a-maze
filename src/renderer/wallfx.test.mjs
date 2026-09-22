@@ -593,3 +593,55 @@ test('the spikes read as metal against their own wall, not as a dark patch in it
     assert.ok(bright >= 28, `${id}: only ${bright} texels of the wall are at the steel ramp's brightest step — the points do not glint`);
   }
 });
+
+/**
+ * ## A spike is one solid, not a light stripe beside a dark one
+ *
+ * The splay fixed the rack and the brightening fixed the recess, and what was left still read as a
+ * claw — a pale band with a black mass welded to it, in a chevron. The histogram says why: over
+ * every spike on the wall, 38% of the steel was the ramp's outline step (luma 17) and 17% its
+ * darkest flank (31), against 45% at 76 and above, and the ramp's own MIDDLE step (51) carried
+ * exactly zero texels. There was nothing joining the two halves, so the eye read two shapes.
+ *
+ * The outline was also darker than anything the shadow pass writes (17 against the cast shadow's
+ * 36), which is the other half of it: the metal's edge and the stone's shadow merged into one dark
+ * region that the light stripe then sat on.
+ *
+ * Both halves are gated. A "no missing middle" rule alone is satisfied by a single texel per step,
+ * and a "less black" rule alone by a spike drawn in two pale tones.
+ */
+test('a spike is one tapering solid, with a middle between its lit edge and its shadow', () => {
+  const { flat, ramp } = flatWall();
+  const steps = [...RAMPS.steel];
+  assert.ok(steps.length >= 6, `the steel ramp is only ${steps.length} long`);
+  for (const seed of [0xdee9, 1, 77]) {
+    const ind = deriveWallFx(flat, seed).spiked.indices;
+    const src = flat.indices;
+    const counts = steps.map(() => 0);
+    let total = 0;
+    for (let i = 0; i < ind.length; i++) {
+      if (!ramp.has(ind[i]) || ind[i] === src[i]) continue;
+      const k = steps.indexOf(ind[i]);
+      if (k >= 0) counts[k]++;
+      total++;
+    }
+    assert.ok(total > 600, `only ${total} texels of painted steel on the wall`);
+    const share = counts.map((n) => n / total);
+    const pct = share.map((v, k) => `[${k}] ${(v * 100).toFixed(0)}%`).join(' ');
+    // No missing middle: every step between the outline and the glint carries a real share.
+    for (let k = 1; k < steps.length - 1; k++) {
+      assert.ok(share[k] >= 0.04, `seed ${seed}: the steel ramp's step ${k} carries ${(share[k] * 100).toFixed(0)}% of the spikes — ${pct}`);
+    }
+    // And the darkest step is an EDGE, not a mass — measured against the art's own geometry rather
+    // than as a percentage. A spike is about 63 texels, so ONE outline column already costs a
+    // quarter of it: a flat "under 16%" would have been a rule no outlined shape this size could
+    // meet, which is a threshold taken from the number that was wrong rather than from the number
+    // that is possible. A line is one texel per row; two lines are two. Outlined on both flanks the
+    // wall scored 2.06 texels of the darkest step per spike row; on the shadow flank alone, 1.23.
+    let rows = 0;
+    for (const b of steelBlobs(ind, src).filter((x) => x.n >= 20)) rows += b.y1 - b.y0 + 1;
+    assert.ok(rows > 120, `only ${rows} rows of spike to measure`);
+    const perRow = counts[0] / rows;
+    assert.ok(perRow <= 1.5, `seed ${seed}: the ramp's darkest step covers ${perRow.toFixed(2)} texels per spike row — that is a mass, not an edge — ${pct}`);
+  }
+});
