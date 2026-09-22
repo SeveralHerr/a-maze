@@ -177,6 +177,21 @@ function crawlerBody(fall) {
     limb(m, [[sx * 2.4, 5, 12], [sx * 4.4, 4, 15], [sx * 4.8, 2.5, 17.5]], 1.15, 2);
   }
   rollMesh(m, fall * Math.PI * 0.97, 0, 0);
+  // Flattened as it goes down. Without this the corpse is 129% of the standing crawler's height
+  // and 124% of its area, while every other kind falls to 42-64% and 55-86% — because the crawler
+  // is the one that is already LOW and WIDE on its feet, so rolling it over trades nothing away and
+  // the death pose's higher tilt puts its whole 25-unit length on the card's vertical. A corpse
+  // bigger than the thing that was alive is why the remains read as a swollen orange mound rather
+  // than as a dead crawler. `enemies.test.mjs` pins the family it now belongs to.
+  const squash = 1 - 0.55 * Math.sqrt(fall);
+  for (let i = 1; i < m.p.length; i += 3) m.p[i] *= squash;
+  for (let i = 1; i < m.n.length; i += 3) m.n[i] /= squash;
+  for (let i = 0; i < m.n.length; i += 3) {
+    const l = Math.hypot(m.n[i], m.n[i + 1], m.n[i + 2]) || 1;
+    m.n[i] /= l;
+    m.n[i + 1] /= l;
+    m.n[i + 2] /= l;
+  }
   return groundMesh(m, 0.5);
 }
 

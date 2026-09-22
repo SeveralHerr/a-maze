@@ -13,6 +13,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  CREATURE_KINDS,
   ENEMY_ART,
   ENEMY_FRAMES,
   ENEMY_FRAME_COUNT,
@@ -202,6 +203,37 @@ test('every sword pose keeps its point and its edge on the card', () => {
       assert.ok(tex.indices[k] < PALETTE_SIZE, `sword frame ${i} has an off-palette index`);
     }
   });
+});
+
+test('a body is SMALLER than the thing that was alive — every kind, not just most', () => {
+  // The kinds are read from the export, never transcribed: the whole risk here is the kind nobody
+  // re-measured after changing its mesh, and a hand-written list is exactly how that one gets missed.
+  assert.ok(CREATURE_KINDS.length >= 4, `every creature kind was enumerated (${CREATURE_KINDS.length})`);
+  const rows = [];
+  for (const kind of CREATURE_KINDS) {
+    const standing = bbox(SET[kind][enemyFrameIndex(0, -1, 0)], true);
+    assert.ok(standing !== null, `${kind} has a standing frame`);
+    for (const pose of ['DIE_A', 'DIE_B']) {
+      const body = bbox(SET[kind][enemyFrameIndex(0, ENEMY_POSE[pose])], true);
+      assert.ok(body !== null, `${kind} has a ${pose} frame`);
+      const h = body.h / standing.h;
+      const a = body.n / standing.n;
+      rows.push(`${kind} ${pose} h${(h * 100) | 0}% a${(a * 100) | 0}%`);
+      // Measured BODY ONLY. A first pass at this measurement included the cast shadow, which lies
+      // on the floor and is not the creature, and reported the crawler at 137% when the truth was
+      // 129% — a number that is wrong in the direction of your argument is the dangerous kind.
+      assert.ok(h <= 1.1, `${kind}'s ${pose} stands ${(h * 100) | 0}% of its living height: a corpse is not taller than the creature (${rows.join(' | ')})`);
+      assert.ok(a <= 1.0, `${kind}'s ${pose} covers ${(a * 100) | 0}% of its living area: a corpse does not grow`);
+    }
+  }
+  // …and the LAST pose — the one that lies there for the rest of the floor — is a low thing on the
+  // ground for every kind. The crawler shipped at 129% here, alone above 100%, and on screen the
+  // remains read as a swollen orange mound rather than as a dead crawler.
+  for (const kind of CREATURE_KINDS) {
+    const standing = bbox(SET[kind][enemyFrameIndex(0, -1, 0)], true);
+    const body = bbox(SET[kind][enemyFrameIndex(0, ENEMY_POSE.DIE_B)], true);
+    assert.ok(body.h / standing.h <= 0.85, `${kind} lies at ${((body.h / standing.h) * 100) | 0}% of its living height (${rows.join(' | ')})`);
+  }
 });
 
 test('the sword reads as a sword: mostly blade, and it moves through the swing', () => {

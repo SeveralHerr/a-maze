@@ -204,14 +204,16 @@ function pickPose(i) {
     // roll (radians, + = anticlockwise on screen), the screen point the HEAD sits on, and yaw.
     // The stroke runs from the upper RIGHT down across the middle of the view, the same way the
     // sword's does: two tools that cut in opposite directions read as two different hands.
-    [-0.55, 47, 26, 0.46], // 0 raised, head high and out to the right
-    [-0.30, 44, 23, 0.4], // 1 cocked: the last of the lift
-    [0.05, 39, 23, 0.32], // 2 breaking forward
-    [0.40, 34, 28, 0.24], // 3 driving down
-    [0.70, 30, 35, 0.18], // 4 the blow, head across the middle of the view
-    [0.50, 32, 33, 0.24], // 5 the rebound off the stone
-    [0.20, 37, 29, 0.32], // 6 recovering
-    [-0.30, 43, 25, 0.4], // 7 back toward rest
+    // The yaws stay SHALLOW (0.3 at most). A pick is read by its two arms, and past about 0.4 the
+    // far one foreshortens into the near one and the head becomes a hammer.
+    [-0.55, 47, 26, 0.3], // 0 raised, head high and out to the right
+    [-0.30, 44, 23, 0.26], // 1 cocked: the last of the lift
+    [0.05, 38, 23, 0.2], // 2 breaking forward
+    [0.40, 32, 28, 0.15], // 3 driving down
+    [0.70, 27, 35, 0.1], // 4 the blow, head across the middle of the view
+    [0.50, 29, 33, 0.15], // 5 the rebound off the stone
+    [0.20, 35, 29, 0.2], // 6 recovering
+    [-0.30, 43, 25, 0.26], // 7 back toward rest
   ];
   const q = poses[i < 0 ? 0 : i >= poses.length ? poses.length - 1 : i];
   const roll = q[0];
@@ -253,7 +255,11 @@ export function paintPickSwing(i, stipple, pick) {
       originRow: SWING_ORIGIN_ROW,
       // From the upper left, like the sword's: the two tools are in the same hand in the same
       // corridor, and a lamp that moved between them would read as two different scenes.
-      light: [-0.55, 0.8, 0.6],
+      // …and toward the eye (+z 1.1, not 0.6). A pick's head is TWO arms, and at the yaws the stroke
+      // turns through, the near one is edge-on to a side light and came out as dark grey against a
+      // dark corridor — so the tool read as a one-armed adze. A lamp with the player in it lights
+      // both arms, which is also where the torch actually is.
+      light: [-0.55, 0.8, 1.1],
       shadows: false,
       outline: true,
     },
