@@ -691,7 +691,8 @@
         "validateMazes": "81,434 mazes + 750 campaign levels + 240 stamped New Descent floors, 0 failures",
         "stress": "quick: no throws, no stack overflow, 3 extreme mazes, buildLevel(128x128) 32.0 ms each, heap +0.1 MB",
         "mutants": "8 renderer mutants written, 8 killed (2 survived the first run and exposed real gaps); 1 maze mutant; 19 input mutants by its builder",
-        "shots": "tools/shot-deep.mjs — 11/11 shots assert their subject is in frame from game state before the shutter"
+        "shots": "tools/shot-deep.mjs — 11/11 shots assert their subject is in frame from game state before the shutter",
+        "shotUi": "tools/shot-ui.mjs gains a carried pickaxe in every combat state and a phone-play-stolen shot: 0 overlapping control pairs at 390x844, 844x390 and the chip row, with PICK and pickChip both in the audited rects"
       },
       "caught": "Three real defects found by the new gates rather than by review: (1) a feeding Gorger could never be watched, because creatures notice by line of sight alone — shot-deep could not take the shot; (2) the HUD popped the entire restored score across the screen on the first frame of a CONTINUED run (lastScore starts at 0) — found by the ui builder’s geometry audit; (3) a screenshot captioned \"pickaxe\" was of an oil flask, because the harness moved the item and the renderer’s item index is built at level install."
     }
@@ -1277,7 +1278,6 @@
   "openIssues": [
     "Renderer art polish, all three measured and screenshotted (logs/deep-deep/): (1) the crawler’s DIE_B body is 0.90 tiles tall against 0.65 standing — 137%, where every other kind falls to 42-69% — so a dead crawler reads as a slab of meat, and remains are now permanent; (2) the Gorger is salmon-pink with no limbs, and it is the one creature whose job is dread; (3) the Pilferer holds a T-pose on its walking frames.",
     "tools/verify.mjs (the ~8 min autopilot run) has NOT been run for this wave; its autopilot does not fight, dig or find chambers, so it would only cover the Classic path in any case.",
-    "tools/shot-ui.mjs has no combat state with run.picks > 0, so the PICK touch button’s layout is proven by arithmetic (touch-overlay.test.mjs, 320-736 px) and never looked at on a real screen.",
     "The amaze-gauntlet critics have not scored this wave: no module has been re-scored since the Deep wave landed.",
     "populate.js and feasibility.test.mjs measure the oil gap with slightly different reachability definitions, so they report numbers a few tiles apart. Both pass their own (stricter) bound and the campaign has a 70% torch reserve at its worst point, but the two should be reconciled so validate-mazes and feasibility.test.mjs report the same figure.",
     "LEVEL.PATH_TILES_PER_SIDE = 13 overestimates the shipped route at the deepest braid (~7.1 measured). It feeds only the par FLOOR, which populate.js overrides with the real path, so nothing is wrong today - but the constant reads stale.",

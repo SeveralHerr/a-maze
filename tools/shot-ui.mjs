@@ -172,6 +172,10 @@ async function enrich(page) {
     s.run.score = 4820;
     s.run.chalk = 3;
     if (s.perks) s.perks.chalk = 2;
+    // The Deep wave (§4.13): a carried pickaxe puts a PICK button in the thumb deck's primary row
+    // and a PICK chip in the HUD. Both are *conditional* controls, which is exactly the kind this
+    // audit exists for — the deck's clearance was proven by arithmetic and never looked at.
+    s.run.picks = 2;
     if (s.settings) s.settings.mapMode = 'corner';
   });
   if (!has('still')) {
@@ -234,6 +238,18 @@ try {
     await waitFor(page, () => window.__game.state().phase === 'gameOver', 8000, 'torch gameOver');
     await sleep(1400);
     await shot(page, 'phone-gameover-torch');
+  }
+
+  // ── Phone, New Descent with the torch STOLEN: the darkest the HUD is ever read against, and
+  //    the one state where the fuel gauge changes its own label (§4.13). ──
+  if (want('stolen')) {
+    await boot(page, PHONE, 'combat');
+    await enrich(page);
+    await page.evaluate(() => {
+      window.__game.state().run.torchStolen = true;
+    });
+    await sleep(900); // the darkness eases in
+    await shot(page, 'phone-play-stolen');
   }
 
   // ── Phone, landscape: the same layout with a third of the height ──
