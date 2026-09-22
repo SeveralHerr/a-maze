@@ -502,17 +502,28 @@ const FUEL_TICK_EVERY = 4;
 const LOW_FUEL_FRACTION = 0.35;
 
 /**
+ * The flat floor `styles.css` puts under the deck (`.amaze-touch-deck { margin-bottom: 8px }`) so a
+ * gesture-navigation Android's system bar cannot take a swing. It lifts every button 8 CSS pixels
+ * above where the deck's own padding would put them, so it is part of the space the deck occupies.
+ */
+const TOUCH_DECK_FLOOR_CSS = 8;
+
+/**
  * Height of the on-screen thumb deck in CSS pixels (§4.12): the bottom inset, the primary button,
- * the row gap and the system row.
+ * the row gap, the system row — and the floor `styles.css` lifts the whole deck onto.
  *
  * SEAM, the same shape as `LOW_FUEL_FRACTION` above: the authority is `DECK` in
- * `src/input/touch-overlay.js` (`INSET` 12 + `PRIMARY_H` 92 + `ROW_GAP` 18 + `SYS_MIN_H` 44) and §2
- * forbids `src/ui` importing `src/input`, so it is mirrored here and the two must be retuned
- * together. It is only ever used to keep the full map's legend OFF the deck, so a mirror that has
- * drifted a few pixels low costs clearance, not correctness — and `tools/shot-ui.mjs` subtracts the
- * real rectangles every run and fails on an overlap, which is what actually holds the promise.
+ * `src/input/touch-overlay.js` (`INSET` 12 + `PRIMARY_H` 92 + `ROW_GAP` 18 + `SYS_MIN_H` 44) plus
+ * that CSS rule, and §2 forbids `src/ui` importing `src/input`, so it is mirrored here and the
+ * three must be retuned together. `geometry.test.mjs` derives all five numbers from those two
+ * files and fails if this sum drifts from them.
+ *
+ * The floor used to be missing, and "a mirror a few pixels low costs clearance, not correctness"
+ * was wrong: at 320×480 the full map's legend sat 8 px INSIDE the MAP and PAUSE buttons — 58×8 px
+ * of "M[AP] TO CLOS[E]" behind them — and at 320×568, the iPhone SE that
+ * `src/input/touch-overlay.test.mjs` names as supported, it cleared them by exactly one pixel.
  */
-const TOUCH_DECK_CSS_H = 12 + 92 + 18 + 44;
+const TOUCH_DECK_CSS_H = 12 + 92 + 18 + 44 + TOUCH_DECK_FLOOR_CSS;
 
 /**
  * Seconds the refill flare lasts. Long enough to be felt as an event, short enough that chaining
@@ -545,6 +556,67 @@ const MAX_POPS = 8;
 
 /** Seconds a score pop is visible. */
 const POP_LIFE = 1.15;
+
+/** How far a pop rises over its whole life, in surface units (`m.u`). */
+const POP_RISE_U = 22;
+
+/**
+ * Ceiling on that rise as a share of the world band's height.
+ *
+ * `22 * u` is 44 px of a desktop's 360-px band (12 %) and 66 px of a phone's 175 (38 %): the same
+ * constant is a flourish on one screen and a journey on the other, and a pop that travels a third
+ * of the band leaves no room above it for the one raised a frame later to stand clear. Pinning the
+ * travel to the band keeps the motion identical where it already read well (44 vs 43 px at
+ * 1280×720) and buys the stack in `pop()` two more rows on a phone.
+ */
+const POP_RISE_BAND = 0.12;
+
+/** Reduced motion keeps the rise, shortened and linear — the old `12 u` against the old `22 u`. */
+const POP_RISE_REDUCED = 12 / 22;
+
+/**
+ * Text scale of a floating pop on this surface.
+ *
+ * A pop is sized against the **surface**, not against the layout unit. `u + 1` is a fraction of a
+ * desktop's 640 UI pixels and a quarter of a phone's 234, so "+1,500" arrived four times its
+ * relative desktop size on a phone; `m.w / 90` keeps it the same share of the screen and the old
+ * value stays the ceiling.
+ *
+ * Shared by `pop()` — which stacks pops a glyph-height apart — and `drawPops()`. Two copies of this
+ * arithmetic is exactly how a stack pitch stops matching the glyphs it was derived from.
+ * @param {SurfaceMetrics} m
+ * @returns {number}
+ */
+function popSize(m) {
+  return clamp(Math.round(m.w / 90), 1, m.u + 1);
+}
+
+/**
+ * How far a pop travels over its whole life on this surface, in UI pixels.
+ * @param {SurfaceMetrics} m
+ * @returns {number}
+ */
+function popRiseSpan(m) {
+  return Math.min(POP_RISE_U * m.u, m.viewH * POP_RISE_BAND);
+}
+
+/**
+ * How far a pop has risen at life fraction `t`, in UI pixels. Ease-out: fast off the mark, drifting
+ * to a stop.
+ *
+ * **Concave**, and the stack in `pop()` rests on it: for any `a, b >= 0`,
+ * `popRise(a + b) - popRise(b) <= popRise(a)`. A younger pop therefore rises *faster* than an older
+ * one, so placing each new pop one pitch above the highest pop in the air is a guarantee that the
+ * two never meet — not a hope that the delay between them happens to be kind. Reduced motion draws
+ * the same travel shortened and linear, which is concave with equality and never exceeds this, so
+ * the guarantee holds there too.
+ * @param {number} t life fraction, 0…1
+ * @param {number} span the whole-life travel, from {@link popRiseSpan}
+ * @returns {number}
+ */
+function popRise(t, span) {
+  return (1 - (1 - t) * (1 - t)) * span;
+}
 
 /** Largest simulation delta the HUD will integrate in one frame (tab-switch guard). */
 const MAX_FRAME_DT = 0.25;
@@ -708,8 +780,9 @@ function intWidth(n, size) {
  * @typedef {Object} Pop
  * @property {number} t      seconds since it spawned; < 0 means free
  * @property {number} x      UI x at spawn
- * @property {number} y      UI y at spawn
- * @property {number} drift  horizontal drift in UI px over its life
+ * @property {number} y      UI y at spawn — the TOP of the stack slot it was given (see `pop`)
+ * @property {number} drift  horizontal sway in UI px over its life (decoration; the stack is what
+ *   keeps two pops apart)
  * @property {string} text   pre-formatted label
  * @property {string} color  a `FONT_STYLES` name
  * @property {0|1|2} icon    0 none, 1 gem, 2 oil flask
@@ -868,6 +941,14 @@ export function createHud(overlayCanvas, options) {
    * straight through each other there. One number, measured once, owns that column.
    */
   let healthPanelH = 0;
+  /**
+   * Bottom of the top-CENTRE depth plaque in UI px, as the last frame laid it out — the one thing
+   * a centred pop stack can climb into on a wide screen, where the world band IS the whole surface.
+   * The corner gauges are deliberately not in this number: they are off to the sides, and counting
+   * them cost the stack two rows and cut pops short mid-flight. One frame stale is harmless; the
+   * plaque only changes height when the labyrinth's dimensions do.
+   */
+  let depthPlaqueBottom = 0;
   let fuelBarW = 0;
   let fuelBarH = 0;
   let fuelIconScale = 1;
@@ -955,18 +1036,14 @@ export function createHud(overlayCanvas, options) {
    */
   function pop(value, kind) {
     const m = surface.metrics;
-    const p = pops[popCursor];
+    const u = m.u;
+    const slot = popCursor;
+    const p = pops[slot];
     popCursor = (popCursor + 1) % MAX_POPS;
-    p.t = 0;
-    // Pops rise from just below the centre of the *world view*: close enough to the action to be
-    // noticed, far enough down that they never sit over the crosshair region. The view, not the
-    // surface — on a portrait phone the world is a band at 42 % of the height, and a pop centred on
-    // the surface rose out of the band's bottom edge into the control deck.
-    p.x = m.viewX + m.viewW * 0.5;
-    p.y = m.viewY + m.viewH * 0.58;
-    // Deterministic spread from the pool cursor — no RNG, no allocation, never two on top of
-    // each other.
-    p.drift = (popCursor % 2 === 0 ? 1 : -1) * (6 + (popCursor % 3) * 5) * m.u;
+    // Free the slot BEFORE the stack is measured. The pool wraps, so the slot being reused may
+    // still hold a pop in the air, and a pop must not be stacked against its own previous life.
+    p.t = -1;
+
     if (kind === 'fuel') {
       p.text = '+' + formatTime(value);
       p.color = 'hudGold';
@@ -980,6 +1057,67 @@ export function createHud(overlayCanvas, options) {
       p.color = 'hudBright';
       p.icon = 0;
     }
+
+    const size = popSize(m);
+    const iconScale = Math.max(1, u);
+    // The ink a pop occupies vertically: the glyph run, or the flask icon when that is taller — it
+    // is 9 texels against the hud face's 7 and hangs `u` above the text's top (see `drawPops`).
+    const inkH = Math.max(heightAt('hud', size), ICON_SIZE.oilH * iconScale + u);
+    const pitch = inkH + 2 * u;
+
+    // ── The stack ──
+    // `advance` can raise TWO pops in one frame — a gem pays score and a flask pays fuel, and one
+    // step can hand over both — and every pop used to spawn at the same point with the only
+    // separation being `drift * t`, which is exactly 0 at spawn. The two strings then overprinted
+    // into unreadable glyph mush for the whole of their shared life.
+    //
+    // So each pop is placed one `pitch` above the highest pop still in the air, and `popRise`
+    // being concave does the rest: a younger pop rises faster, so that gap can only widen. When the
+    // stack has climbed to the top of the world band, the oldest pop — the one that has risen
+    // furthest and is already fading out — gives up its place rather than being crowded into.
+    const baseY = m.viewY + m.viewH * 0.58;
+    const span = popRiseSpan(m);
+    // Room for the rise as well as for the glyphs: a pop placed on the top row still has its whole
+    // travel ahead of it, and a four-deep stack at 1280×720 rose out of the band and printed "+7"
+    // through the depth plaque's frame. The audit caught it; the ceiling is what fixes it.
+    const ceilY = Math.max(m.viewY, depthPlaqueBottom) + 2 * u + span;
+    let y = baseY;
+    for (;;) {
+      let top = Infinity;
+      let topIdx = -1;
+      for (let i = 0; i < MAX_POPS; i++) {
+        const q = pops[i];
+        if (q.t < 0) continue;
+        const qy = q.y - popRise(clamp01(q.t / POP_LIFE), span);
+        if (qy < top) {
+          top = qy;
+          topIdx = i;
+        }
+      }
+      if (topIdx < 0) {
+        y = baseY;
+        break;
+      }
+      y = top - pitch;
+      if (y >= ceilY) break;
+      pops[topIdx].t = -1;
+    }
+    // Pops rise from just below the centre of the *world view*: close enough to the action to be
+    // noticed, far enough down that they never sit over the crosshair region. The view, not the
+    // surface — on a portrait phone the world is a band at 42 % of the height, and a pop centred on
+    // the surface rose out of the band's bottom edge into the control deck.
+    p.y = y;
+    // A deterministic sway so a burst of pops is not a rigid ladder. Decoration only now that the
+    // stack owns the separation — and applied in FULL at spawn, because a sway scaled by `t` is
+    // worth nothing on the one frame where two pops are born together.
+    p.drift = (slot % 2 === 0 ? 1 : -1) * (2 + (slot % 3) * 2) * u;
+    // Keep the ink inside the gutter the layout audit enforces. "+1,500" with a gem beside it is
+    // 132 UI px on a 234 px-wide phone band: centred it fits, swayed it would not.
+    const textW = measureAt(p.text, 'hud', size);
+    const inkLeft = -textW / 2 - (p.icon === 0 ? 0 : (p.icon === 1 ? ICON_SIZE.gem : ICON_SIZE.oilW) * iconScale + u);
+    const cx = m.viewX + m.viewW * 0.5;
+    p.x = clamp(cx + p.drift, 2 * u - inkLeft, m.w - 2 * u - textW / 2);
+    p.t = 0;
   }
 
   /**
@@ -998,6 +1136,13 @@ export function createHud(overlayCanvas, options) {
     lastLowOil = false;
     lowOilNoticed = false;
     for (let i = 0; i < MAX_POPS; i++) pops[i].t = -1;
+    // Force the next frame down the `levelChanged` branch, whatever level it carries. Zeroing
+    // `lastScore` above is only half the job: **Continue** restores a saved run at the level it was
+    // saved on, so `state.level` matches the level the HUD was last rendering and the adopt branch
+    // never fires — and `run.score - lastScore` was then the whole restored score, popped as
+    // "+193,740" across the middle of the corridor. Same shape, and same fix, as `mapFoundSync`
+    // below: a reset means "believe the next state", not "compare against the old one".
+    lastLevel = -1;
     // A new run starts locked on a fresh level: that is not a discovery, so the next frame adopts
     // `mapFound` rather than comparing it against the old run's value.
     mapFoundSync = true;
@@ -1853,6 +1998,9 @@ export function createHud(overlayCanvas, options) {
     panelOpts.border = border;
     panelOpts.rivets = false;
     drawPanel(ctx, px, py, panelW, panelH, u, panelOpts);
+    // On a wide screen the world band IS the whole surface, so "stay inside the band" does not keep
+    // a stacked pop off this plaque. `pop()` reads this as its ceiling instead.
+    depthPlaqueBottom = py + panelH;
     const cx = px + (panelW >> 1);
     const top = py + insetY;
     if (twoLines) {
@@ -2465,20 +2613,18 @@ export function createHud(overlayCanvas, options) {
    */
   function drawPops(ctx, m, reduced) {
     const u = m.u;
-    // A pop is sized against the **surface**, not against the layout unit. `u + 1` is a fraction
-    // of a desktop's 640 UI pixels and a quarter of a phone's 234, so "+1,500" arrived four times
-    // its relative desktop size on a phone; `m.w / 90` keeps it the same share of the screen and
-    // the old value stays the ceiling.
-    const size = clamp(Math.round(m.w / 90), 1, u + 1);
+    const size = popSize(m);
+    const span = popRiseSpan(m);
     for (let i = 0; i < MAX_POPS; i++) {
       const p = pops[i];
       if (p.t < 0) continue;
-      const t = p.t / POP_LIFE;
-      // Ease-out rise: fast off the mark, drifting to a stop, fading over the last third.
-      const rise = (1 - (1 - t) * (1 - t)) * 22 * u;
+      const t = clamp01(p.t / POP_LIFE);
       const alpha = t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3;
-      const x = Math.round(p.x + (reduced ? 0 : p.drift * t));
-      const y = Math.round(p.y - (reduced ? 12 * u * t : rise));
+      // `p.x` already carries the spawn sway, clamped to the gutter; the rise is the only thing
+      // that moves. Reduced motion draws a shorter, linear rise — never longer than `popRise`,
+      // which is what keeps the stack's guarantee true in both modes.
+      const x = Math.round(p.x);
+      const y = Math.round(p.y - (reduced ? POP_RISE_REDUCED * span * t : popRise(t, span)));
       // Fade through the context rather than through a fractional argument (see `withAlphaStep`).
       const before = ctx.globalAlpha;
       ctx.globalAlpha = before * clamp01(alpha);

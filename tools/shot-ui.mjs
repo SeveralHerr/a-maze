@@ -41,6 +41,15 @@ fs.mkdirSync(OUT, { recursive: true });
 const PHONE = { width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
 /** A short landscape phone — the layout's worst case: almost no vertical room. */
 const PHONE_LANDSCAPE = { width: 844, height: 390, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
+/**
+ * The shortest phone the touch overlay still lays out. INTEGRATOR ADDITION, this round: the deck
+ * is 174 CSS px whatever the screen, which is 36 % of this one against 21 % of the 390×844 above,
+ * so every clearance in the UI is at its worst here — and the full map's legend was sitting 8 px
+ * *inside* the MAP and PAUSE buttons at this size while this set reported "0 overlapping control
+ * pair(s)" every run, because it had no 320-wide entry to report it at. The arithmetic gate in
+ * `src/ui/geometry.test.mjs` now sweeps ten phone sizes; this is the picture that goes with it.
+ */
+const PHONE_SHORT = { width: 320, height: 480, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
 const DESKTOP = { width: 1280, height: 720, deviceScaleFactor: 1, isMobile: false, hasTouch: false };
 
 function findChrome() {
@@ -146,11 +155,19 @@ const browser = await puppeteer.launch({
   args: ['--no-sandbox', '--disable-gpu-vsync', '--autoplay-policy=no-user-gesture-required'],
 });
 
-/** Boot a fresh page at `viewport` and start a run in `mode`. */
-async function boot(page, viewport, mode) {
+/** Load the game at `viewport` and stop on the title screen, which is where it boots. */
+async function bootTitle(page, viewport) {
   await page.setViewport(viewport);
   await page.goto(`${URL_BASE}/?headless=1&seed=${SEED}`, { waitUntil: 'load', timeout: 30000 });
   await waitFor(page, () => window.__game && window.__game.ready === true, 20000, 'ready');
+  // The title's entry fade and the wordmark's settle; the shot is of the settled screen.
+  await waitFor(page, () => window.__game.state().phase === 'title', 20000, 'title');
+  await sleep(1200);
+}
+
+/** Boot a fresh page at `viewport` and start a run in `mode`. */
+async function boot(page, viewport, mode) {
+  await bootTitle(page, viewport);
   await page.evaluate(
     ({ seed, mode }) => window.__game.dispatch({ type: 'newGame', seed, mode }),
     { seed: SEED, mode }
@@ -267,6 +284,29 @@ try {
     await boot(page, PHONE, 'classic');
     await enrich(page);
     await shot(page, 'phone-classic-play');
+  }
+
+  // ── The shortest phone: every clearance in the UI at its worst ──
+  // INTEGRATOR ADDITION. The map shot is the one that matters — the legend against the thumb deck
+  // — and the title shot is the other screen this round changed (the wordmark and its subtitle are
+  // now fitted into the upper deck *together*, and the footer is clamped under the menu's rank).
+  if (want('short')) {
+    await boot(page, PHONE_SHORT, 'combat');
+    await enrich(page);
+    await shot(page, 'short-play');
+    await page.evaluate(() => {
+      window.__game.state().settings.mapMode = 'full';
+    });
+    await sleep(400);
+    await shot(page, 'short-map-full');
+  }
+
+  // ── The title screen, which this set had never once photographed, at both phone heights ──
+  if (want('title')) {
+    await bootTitle(page, PHONE);
+    await shot(page, 'phone-title');
+    await bootTitle(page, PHONE_SHORT);
+    await shot(page, 'short-title');
   }
 
   // ── Desktop, for the mouse layout ──

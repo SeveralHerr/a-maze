@@ -641,6 +641,19 @@ export function compileWordmark(rows) {
 /** Cap height of the wordmark lettering, in art pixels (the silhouette's rows). */
 const WORDMARK_CAP_ROWS = WORDMARK_ROWS.length;
 
+/**
+ * Surface units the title's upper deck spends on everything that is not lettering: the 2 u top
+ * margin, the 4 u gap under the subtitle, and the 3 u the rule's diamonds reach across. The
+ * wordmark-and-subtitle group is fitted into what is left (see `drawTitle`).
+ */
+const TITLE_DECK_CHROME = 9;
+
+/** Cap height of the display face in glyph rows per scale step — the menu's loudness, in `capOf`'s units. */
+const DISPLAY_CAP_ROWS = 10;
+
+/** …and of the hud face, which the footer and the record line are set in. */
+const HUD_CAP_ROWS = 7;
+
 /** The wordmark, compiled once and blitted from an offscreen image. */
 const WORDMARK = createArtSprite(compileWordmark(WORDMARK_ROWS), WORDMARK_PALETTE);
 
@@ -2663,7 +2676,7 @@ export function createMenus(overlayCanvas, callbacks) {
     // pixel stays close to a world texel. Bound by width *and* height, so a short window keeps its
     // menu.
     const logoRoom = band ? m.viewY - 8 * u : m.h * 0.17;
-    const logoScale = clamp(
+    let logoScale = clamp(
       Math.min(
         Math.floor((m.w * (m.narrow ? 0.9 : 0.62)) / WORDMARK.w),
         Math.floor(logoRoom / WORDMARK.h),
@@ -2671,9 +2684,21 @@ export function createMenus(overlayCanvas, callbacks) {
       1,
       4,
     );
+    let subScale = fitScaleAt(TITLE_SUBTITLE, m.w * 0.88, 'display', logoScale, 1);
+    if (band) {
+      // `logoRoom` bounds the WORDMARK; the upper deck has to hold the wordmark, the subtitle and
+      // the rule under them. The subtitle is fitted on WIDTH alone, so on a 320×480 — the shortest
+      // phone the touch overlay lays out — a ×2 subtitle pushed the pair 4 px down into the world
+      // band, and "The Torchlit Descent" was printed across the top of the corridor. Give up the
+      // subtitle's step first, then the wordmark's: the lettering shrinks, it never moves onto the
+      // world. `TITLE_DECK_CHROME` is the top margin, the gap and the rule's diamonds.
+      const room = m.viewY - TITLE_DECK_CHROME * u;
+      const fits = () => WORDMARK.h * logoScale + 2 * u + heightAt('display', subScale) <= room;
+      while (!fits() && subScale > 1) subScale--;
+      while (!fits() && logoScale > 1) logoScale--;
+    }
     const logoW = WORDMARK.w * logoScale;
     const logoH = WORDMARK.h * logoScale;
-    const subScale = fitScaleAt(TITLE_SUBTITLE, m.w * 0.88, 'display', logoScale, 1);
     const subH = heightAt('display', subScale);
     const groupH = logoH + 2 * u + subH;
 
@@ -2729,10 +2754,18 @@ export function createMenus(overlayCanvas, callbacks) {
     const top = listTop + Math.max(0, Math.round((lowFloor - listTop - rowH * rows) / 2));
     drawItemList(ctx, m, state, screen, top, itemScale, rowH, reduced);
 
-    drawAt(ctx, TITLE_VERSION, 3 * u, footY, 'hud', footScale, 'hudDim', 'left', 'bottom');
-    drawAt(ctx, TITLE_COPYRIGHT, m.w - 3 * u, footY, 'hud', footScale, 'hudDim', 'right', 'bottom');
+    // The footer and the record line are information, never rivals to the menu — and both are sized
+    // BEFORE it, because the room they claim is what the menu is then fitted into. So the rank is
+    // enforced here, once the menu's scale is actually known. At 320×568 the menu shrinks to ×1
+    // (a 10-row cap) while the footer held ×2 of the hud face (14 rows) and out-shouted the thing it
+    // sits under. Shrinking them now only ever frees room the menu was already given.
+    const quietCap = Math.max(1, Math.floor((DISPLAY_CAP_ROWS * itemScale - 1) / HUD_CAP_ROWS));
+    const footDraw = Math.min(footScale, quietCap);
+    const bestDraw = Math.min(bestScale, quietCap);
+    drawAt(ctx, TITLE_VERSION, 3 * u, footY, 'hud', footDraw, 'hudDim', 'left', 'bottom');
+    drawAt(ctx, TITLE_COPYRIGHT, m.w - 3 * u, footY, 'hud', footDraw, 'hudDim', 'right', 'bottom');
     // Best score sits on its own line above the footer, never across it.
-    if (bestText !== '') drawAt(ctx, bestText, cx, bestBottom, 'hud', bestScale, 'hudGold', 'center', 'bottom');
+    if (bestText !== '') drawAt(ctx, bestText, cx, bestBottom, 'hud', bestDraw, 'hudGold', 'center', 'bottom');
   }
 
   // ── Pause ──

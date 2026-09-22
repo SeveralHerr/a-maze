@@ -210,6 +210,28 @@ you think. Three ways this has actually gone wrong here:
   gem palette that was a gem lying on the floor, and a merged pair of spikes that was an artefact
   of running the blob finder over real masonry. Writing them down is the difference between nine
   changes and thirteen, four of which would have been wrong.
+- **A separation written as a comment is not a separation.** `p.drift = … // never two on top of
+  each other` was multiplied by `t` at draw time, so the spread was exactly 0 on the one frame
+  where two pops are born together — which is an ordinary frame, because a gem pays score and a
+  flask pays fuel in the same step. Two tells, both readable without running anything: the
+  separation term is scaled by a quantity that starts at zero, and the promise is asserted in prose
+  rather than in a test. Find the monotone quantity the animation already has (here the rise curve
+  is **concave**, so a younger element always moves faster than an older one) and place each new
+  element against the current position of the last — then the gap can only widen, for every delay,
+  not just the ones you swept. Skill: `separate-by-invariant`.
+- **A mirror of someone else's layout must mirror ALL of it.** `TOUCH_DECK_CSS_H` copied four
+  numbers out of `src/input`'s `DECK` and missed the fifth, which lives in `styles.css`
+  (`.amaze-touch-deck { margin-bottom: 8px }`) — so the full map's legend sat 8 px *inside* the MAP
+  and PAUSE buttons at 320×480 and cleared them by exactly 1 px at the iPhone SE size the touch
+  tests name as supported. The seam comment said a mirror "a few pixels low costs clearance, not
+  correctness"; it cost correctness. Derive every part from the files that own them (a test may
+  import `DECK` and regex the CSS rule — ARCHITECTURE.md §2 sanctions exactly this) instead of
+  transcribing the sum.
+- **A viewport list that has no short phone has not tested short phones.** Adding 320×568 and
+  320×480 to `VIEWPORTS` turned three green tests red on the first run: a tagline printed across
+  the top of the world band, a footer louder than the menu it sits under, and an assertion that had
+  hard-coded `m.w === 234 ? 195` — a transcribed surface width that only ever described the
+  390-wide phone. Widening the matrix is cheaper than any of the three bugs.
 - **A runner that cannot see a test is a gate that does not read the thing it guards.** `npm test`
   descended exactly one directory, so a test written beside `src/deep-fx.js` — integrator code,
   which lives at the root of `src/` — was invisible to it and to CI. The file was there, it passed

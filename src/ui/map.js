@@ -290,6 +290,17 @@ const MAP_MARGIN_DEV = MAP.MARGIN_DEV;
 /** Side margin of a frameless (narrow) full map, in device pixels: a hairline's worth. */
 const BARE_MARGIN_DEV = 2;
 
+/**
+ * Most of the surface the thumb deck's reservation may claim on a PORTRAIT phone. The deck is
+ * 174 CSS px whatever the screen, which is 36 % of a 320×480 and 21 % of a 390×844 — so the cap
+ * only has to be clear of the worst shipped portrait size, not tuned to it. Above this the map
+ * would be squeezed to nothing, which helps nobody.
+ */
+const DECK_CAP_NARROW = 0.42;
+
+/** …and on a wide or landscape one, where the deck covers the right-hand end and not the foot. */
+const DECK_CAP_WIDE = 1 / 3;
+
 /** Between the two halves of the strips header, when they sit close enough to run together. */
 const HEAD_SEPARATOR = '·';
 
@@ -1344,10 +1355,16 @@ export function createMapView(options) {
     const legendSize = legendFit.size;
     const legendH = heightAt('hud', legendSize);
     // One line, or two on a phone: the swatches, then the exit distance (or the close hint) under them.
-    // The deck's reservation is capped at a third of the surface: a short landscape phone would
-    // otherwise hand the whole screen to a bar that only covers its right end, and a map squeezed
-    // to nothing helps nobody. Past the cap the strips lose to the rails on their own arithmetic.
-    const deck = clamp(typeof deckHeight === 'number' && deckHeight > 0 ? deckHeight : 0, 0, Math.floor(m.h / 3));
+    // The deck's reservation is capped so a short LANDSCAPE phone does not hand the whole screen to
+    // a bar that only covers its right end; a map squeezed to nothing helps nobody, and past the cap
+    // the strips lose to the rails on their own arithmetic anyway.
+    //
+    // A PORTRAIT phone is the case the cap was never for, and a third was not enough for one: the
+    // deck is 174 CSS px, which is 36 % of a 320×480 screen, so the cap quietly took 6 px back off
+    // the clearance and the legend's second line ended up underneath MAP and PAUSE. On a narrow
+    // surface the deck really is a band across the foot and the reservation is paid in full.
+    const deckCap = Math.floor(m.h * (m.narrow ? DECK_CAP_NARROW : DECK_CAP_WIDE));
+    const deck = clamp(typeof deckHeight === 'number' && deckHeight > 0 ? deckHeight : 0, 0, deckCap);
     const legendY = m.h - margin - deck - legendFit.lines * legendH - (legendFit.lines - 1) * 2 * u;
     const boxTop = headY + headH + 3 * u;
     const boxH = legendY - 3 * u - boxTop - frame * 2;

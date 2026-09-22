@@ -13,8 +13,11 @@
  * Run: `node src/ui/geometry.test.mjs`
  */
 
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+
+import { DECK } from '../input/touch-overlay.js';
 
 import {
   VIEWPORTS,
@@ -154,8 +157,188 @@ test('HUD: no readout overprints another or sits on its panel frame, in every ma
         const texts = boxes.filter((b) => b.kind === 'text');
         assert.ok(texts.length >= 2, `${vp.name} ${mode} ${phase}: the HUD drew its readouts (${texts.length})`);
         assert.deepEqual(auditLayout(boxes, m), [], `${vp.name} ${mode} ${phase}`);
+
+        // …and the same frame with pops in the air. `advance` can raise TWO in one frame (a gem
+        // pays score, a flask pays fuel), and until the stack landed they were drawn from the same
+        // origin on the same baseline: "+1,500" overprinting "+0:42" at 11 of 11 viewports. The
+        // overprint rule that reports it has been in this file the whole time — it had simply never
+        // seen a pop, because no case here ever called `hud.pop()`.
+        hud.pop(1500, 'score');
+        hud.pop(42, 'fuel');
+        const popped = collectLayout(() => hud.render(state, null, 0));
+        assert.equal(
+          popped.filter((b) => b.kind === 'text' && /^\+/.test(b.label)).length,
+          // The full map takes the screen and the play HUD stands down with it, pops included.
+          mode === 'full' ? 0 : 2,
+          `${vp.name} ${mode} ${phase}: both pops are on screen`,
+        );
+        assert.deepEqual(auditLayout(popped, m), [], `${vp.name} ${mode} ${phase} with two pops`);
+        hud.dispose();
       }
     }
+  }
+});
+
+test('HUD: two pops raised together never meet, at any delay, over their whole life', () => {
+  // The stack in `hud.pop()` places each pop one pitch above the highest one still in the air, and
+  // leans on `popRise` being concave: a younger pop rises faster, so that gap can only widen.
+  // This is the sweep that says so — every viewport, bursts of two to four, delays from the same
+  // frame out past a whole pop's life, and every frame of the result audited.
+  //
+  // Proven red: with `p.y = baseY` (the shipped placement) it reports 6 overprints at a delay of 0;
+  // with the band ceiling removed a four-deep stack prints "+7" through the depth plaque's frame.
+  const GAPS = [0, 1, 2, 4, 8, 16, 24, 32, 48, 64, 70];
+  const KINDS = /** @type {const} */ (['score', 'fuel', 'gem', 'score']);
+  const VALUES = [1500, 42, 250, 7];
+  let audited = 0;
+  for (const vp of VIEWPORTS) {
+    for (const gap of GAPS) {
+      for (const burst of [2, 3, 4]) {
+        const hud = hudAt(vp, 'off');
+        const state = playingState();
+        hud.render(state, null, 0);
+        for (let k = 0; k < burst; k++) {
+          hud.pop(VALUES[k], KINDS[k]);
+          for (let f = k < burst - 1 ? 0 : gap; f < gap; f++) {
+            state.time += 1 / 60;
+            hud.render(state, null, 0);
+          }
+        }
+        let sawTwo = false;
+        for (let f = 0; f < 90; f++) {
+          state.time += 1 / 60;
+          const boxes = collectLayout(() => hud.render(state, null, 0));
+          const m = hud.surface.metrics;
+          const pops = boxes.filter((b) => b.kind === 'text' && /^\+/.test(b.label));
+          if (pops.length >= 2) sawTwo = true;
+          for (let i = 0; i < pops.length; i++) {
+            for (let j = i + 1; j < pops.length; j++) {
+              assert.ok(
+                !intersects(pops[i], pops[j]),
+                `${vp.name} gap ${gap} burst ${burst} frame ${f}: "${pops[i].label}" overprints "${pops[j].label}"`,
+              );
+            }
+          }
+          assert.deepEqual(auditLayout(boxes, m), [], `${vp.name} gap ${gap} burst ${burst} frame ${f}`);
+          audited++;
+        }
+        // A sweep that never got two pops on screen would pass vacuously. Past ~0.4 s apart the
+        // stack has room for only one more before it reaches the plaque, and the oldest — which by
+        // then has risen furthest and is fading — gives up its place, so two are no longer
+        // guaranteed to share a frame. That is the documented trade in `pop()`, not a gap here.
+        if (gap <= 16) assert.ok(sawTwo, `${vp.name} gap ${gap} burst ${burst}: two pops shared a frame`);
+        hud.dispose();
+      }
+    }
+  }
+  assert.ok(audited >= 4000, `the sweep audited ${audited} frames`);
+});
+
+/**
+ * Every string the shipped game can hand to `hud.notice()`, read out of the files that declare
+ * them rather than transcribed here — `src/deep-fx.js` and `src/main.js` (integrator code at the
+ * root of `src/`, which is why this is a regex and not an import: those modules touch the DOM at
+ * load). A hand-copied list would stop covering the notice nobody remembered to add to it.
+ * @returns {string[]}
+ */
+function shippedNotices() {
+  /** @type {string[]} */
+  const out = [];
+  for (const rel of ['../deep-fx.js', '../main.js']) {
+    const src = readFileSync(new URL(rel, import.meta.url), 'utf8');
+    for (const m of src.matchAll(/NOTICE_[A-Z_]+\s*=\s*'([^']+)'/g)) out.push(m[1]);
+    // …and the handful passed to `notice()` as literals rather than through a constant.
+    for (const m of src.matchAll(/\bnotice\(\s*'([^']+)'/g)) out.push(m[1]);
+  }
+  // The HUD raises three of its own (the oil hint's long and short forms, and the low warning).
+  const hud = readFileSync(new URL('./hud.js', import.meta.url), 'utf8');
+  for (const m of hud.matchAll(/(?:OIL_HINT_TEXT|OIL_HINT_SHORT|LOW_OIL_TEXT)\s*=\s*'([^']+)'/g)) out.push(m[1]);
+  // A floor, never an equality: notices get added, and this must keep reading the new ones.
+  assert.ok(out.length >= 14, `the shipped notices were found (${out.length})`);
+  return out;
+}
+
+test('HUD: a banner never lands on a readout, at any point in its life', () => {
+  // INTEGRATOR ADDITION, this round. "The banner overprints LIFE" was the last of the four defects
+  // the previous score named, and it is gone — but it was gone by MEASUREMENT, not by a gate: no
+  // case in this file had ever raised a banner, so the overprint rule that would report it had
+  // never seen one. A defect proven absent with a throwaway probe is a defect with nothing holding
+  // it down; this is the probe, kept.
+  //
+  // The banner is a full-width plaque 13/64 of the way down the world band, in both its shapes —
+  // the gothic "Map Found" reward and the prose `notice()` hint, which are set in different faces
+  // at different scales and so land at different heights. Its whole life is audited because the
+  // plaque DROPS into place over its first frames: a rule applied to the settled frame only would
+  // miss the entry.
+  //
+  // Proven red: moving its `y` to `m.viewY + ((m.viewH * -20) >> 6)` reports the overprint at
+  // every portrait viewport.
+  //
+  // KNOWN GAP, recorded in docs/STATUS.json rather than papered over here: exactly one of the
+  // sixteen shipped strings — the oil hint's LONG form, 44 characters — does not fit a 390×844
+  // phone at all (a 254 UI px plaque on a 234 px surface), and the rule that keeps it off a phone
+  // lives at its one call site in `trackOil` instead of inside `notice()`. So this sweep asks the
+  // HUD for the strings it can really raise, and the narrow-surface case is the SHORT form,
+  // because that is what the HUD itself picks there. Eleven external callers have no such guard;
+  // none of their strings is long enough today, which is luck, not a design.
+  const NOTICES = shippedNotices();
+  const LONG_FORM = 'Your torch burns oil - grab flasks to refill';
+  for (const vp of VIEWPORTS) {
+    const narrow = vp.w < 700;
+    for (const mode of ['off', 'corner']) {
+      for (const text of NOTICES.filter((s) => !(narrow && s === LONG_FORM))) {
+        const hud = hudAt(vp, /** @type {'off'|'corner'} */ (mode));
+        const state = playingState();
+        hud.render(state, null, 0);
+        hud.notice(text);
+        let sawBanner = false;
+        for (let f = 0; f < 110; f++) {
+          state.time += 1 / 60;
+          const boxes = collectLayout(() => hud.render(state, null, 0));
+          // The banner is the one panel drawn inside the world band; a frame with none is a frame
+          // this rule learned nothing from, and a sweep of only those would pass vacuously.
+          const m = hud.surface.metrics;
+          if (boxes.some((b) => b.kind === 'panel' && b.y >= m.viewY && b.y < m.viewY + m.viewH)) sawBanner = true;
+          assert.deepEqual(auditLayout(boxes, m), [], `${vp.name} map=${mode} "${text}" frame ${f}`);
+        }
+        assert.ok(sawBanner, `${vp.name} map=${mode} "${text}": the banner was actually on screen`);
+        hud.dispose();
+      }
+    }
+  }
+});
+
+test('HUD: a reset adopts the score it is handed — Continue never pops the restored run', () => {
+  // pause → Save & Quit → Continue restores a run at the level it was saved on, so `state.level`
+  // matches what the HUD was last rendering and the level-change branch never fires. `reset()`
+  // zeroed `lastScore` but not `lastLevel`, so the next frame saw a delta of the WHOLE restored
+  // score and painted "+193,740" across the middle of the corridor.
+  for (const vp of VIEWPORTS) {
+    const hud = hudAt(vp, 'off');
+    const state = playingState();
+    state.level = 7;
+    state.run.score = 193740;
+    state.run.gems = 12;
+    // A frame at that level, so `lastLevel` is 7 and the HUD is settled on the run.
+    for (let f = 0; f < 4; f++) {
+      state.time += 1 / 60;
+      hud.render(state, null, 0);
+    }
+    hud.reset();
+    // …and the SAME level and score handed straight back, which is what Continue does.
+    for (let f = 0; f < 70; f++) {
+      state.time += 1 / 60;
+      const boxes = collectLayout(() => hud.render(state, null, 0));
+      const pops = boxes.filter((b) => b.kind === 'text' && /^\+/.test(b.label));
+      assert.deepEqual(pops.map((b) => b.label), [], `${vp.name} frame ${f}: nothing popped after the reset`);
+    }
+    // The guard must not pass by the HUD drawing nothing at all.
+    const boxes = collectLayout(() => hud.render(state, null, 0));
+    assert.ok(
+      boxes.some((b) => b.kind === 'text' && b.label === '193,740'),
+      `${vp.name}: the restored score is on screen, adopted rather than popped`,
+    );
+    hud.dispose();
   }
 });
 
@@ -306,7 +489,9 @@ test('game over on a phone: every expedition label fits its own column (no "LABY
         if (newRecord) s.best.score = s.run.score;
       });
       const m = menus.surface.metrics;
-      assert.equal(m.w, vp.dpr === 3 ? 234 : 195, `${vp.name}: the surface the critic measured`);
+      // The surface really is the narrow one this rule is about — derived, not a transcribed 234/195
+      // that only described the 390-wide phone and went red the moment a 320 joined VIEWPORTS.
+      assert.ok(m.narrow && m.w > 0, `${vp.name}: a narrow surface (${m.w} UI px)`);
       const panel = boxes.find((b) => b.kind === 'panel');
       assert.ok(panel !== undefined);
       const left = panel.x + 7 * m.u;
@@ -644,4 +829,74 @@ test('HUD: the chalk chip, scroll sense and lodestone are clean at every viewpor
       assert.deepEqual(auditLayout(boxes, hud.surface.metrics), [], `${vp.name} scroll found=${found}`);
     }
   }
+});
+
+// ─── The full map's legend against the thumb deck ─────────────────────────────────────────────
+
+/**
+ * The height the thumb deck really occupies, in CSS pixels — derived from the two files that own
+ * it, never transcribed. `DECK` is `src/input/touch-overlay.js`'s own export (the same sanctioned
+ * cross-module TEST import as `menus.test.mjs`'s `CONTROL_HINTS`, ARCHITECTURE.md §2), and the flat
+ * floor under it is a rule in `styles.css`. `hud.js` mirrors this sum as `TOUCH_DECK_CSS_H`,
+ * because §2 forbids the runtime import; a mirror checked against a copy of itself checks nothing.
+ * @returns {{h:number, parts:Record<string, number>}}
+ */
+function realDeckCssH() {
+  const css = readFileSync(new URL('../../styles.css', import.meta.url), 'utf8');
+  const rule = /\.amaze-touch-deck\s*\{[^}]*margin-bottom:\s*(\d+)px/.exec(css);
+  assert.ok(rule !== null, 'styles.css still puts a flat floor under .amaze-touch-deck');
+  const floor = Number(rule[1]);
+  const parts = { INSET: DECK.INSET, PRIMARY_H: DECK.PRIMARY_H, ROW_GAP: DECK.ROW_GAP, SYS_MIN_H: DECK.SYS_MIN_H, floor };
+  for (const [k, v] of Object.entries(parts)) assert.ok(v > 0, `the deck still has a ${k} (${v})`);
+  // A floor, never an equality: the deck is allowed to grow a part, and this must not need editing
+  // when it does — it must simply keep reading the new number.
+  assert.ok(Object.keys(parts).length >= 5, 'the deck is still built from at least five numbers');
+  return { h: parts.INSET + parts.PRIMARY_H + parts.ROW_GAP + parts.SYS_MIN_H + floor, parts };
+}
+
+test("the full map's legend clears the thumb deck on every phone, not by a hair", () => {
+  // At 320×480 the legend's second line sat 8 px INSIDE the MAP and PAUSE buttons — "M[AP] TO
+  // CLOS[E]" showing from behind them — and at 320×568, the iPhone SE that
+  // `src/input/touch-overlay.test.mjs` names as a supported size, it cleared them by ONE pixel.
+  // Two causes, both here: `hud.js`'s deck mirror left out the 8 px floor `styles.css` lifts the
+  // deck onto, and `map.js` capped the reservation at a third of the surface — a cap meant for a
+  // short landscape phone, which on a 320×480 portrait took another 6 px back.
+  const deck = realDeckCssH();
+  const SIZES = [
+    [320, 480], [320, 500], [320, 568], [320, 600], [320, 700],
+    [360, 640], [375, 667], [390, 844], [412, 915], [414, 896],
+  ];
+  assert.ok(SIZES.length >= 8, 'the sweep covers the phone range, not one lucky size');
+  /** @type {number[]} */
+  const clearances = [];
+  for (const [w, h] of SIZES) {
+    for (const dpr of [2, 3]) {
+      const hud = hudAt({ w, h, dpr }, 'full');
+      hud.setTouchLayout(true);
+      const state = playingState();
+      state.levelData.maze.cols = 128;
+      state.levelData.maze.rows = 128;
+      hud.render(state, null, 0);
+      state.time += 1;
+      hud.render(state, null, 0);
+      const m = hud.surface.metrics;
+      const legend = hud.rects().mapLegend;
+      assert.ok(legend !== null && legend.h > 0, `${w}×${h}@${dpr}: the full map drew its legend`);
+      const clear = h - deck.h - (legend.y + legend.h);
+      clearances.push(clear);
+      // Two promises, in the two units the defect lives in. CSS pixels are what the DOM buttons are
+      // laid out in; UI pixels are what the legend is laid out in, and `2 u` is the gutter the rest
+      // of this file's rules use. The shipped code paid 0 and 1 CSS px at the first two sizes.
+      const uiClear = clear / (m.px / dpr);
+      assert.ok(
+        clear >= 4 && uiClear >= 2 * m.u - 0.5,
+        `${w}×${h}@${dpr}: the legend ends ${clear.toFixed(1)} CSS px (${uiClear.toFixed(1)} UI px, u=${m.u}) above the deck`,
+      );
+      hud.dispose();
+    }
+  }
+  // Report the spread rather than an average: a clearance is crossed by the worst individual.
+  const min = Math.min(...clearances);
+  const max = Math.max(...clearances);
+  assert.ok(min >= 4, `worst clearance ${min} CSS px over ${clearances.length} sizes (best ${max})`);
 });

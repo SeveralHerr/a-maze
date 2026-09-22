@@ -121,8 +121,11 @@ export function collectLayout(draw) {
  *
  * Three rules, two of them added after the critic found defects that all eighteen geometry tests
  * called clean:
- * 1. **Gutter.** A box must not only stay on the surface, it must keep `gutter` UI pixels clear of
- *    every edge. The old rule was `a.x >= 0` — a zero-pixel gutter, which is not a layout.
+ * 1. **Gutter.** A line of TEXT or ART must not only stay on the surface, it must keep `gutter` UI
+ *    pixels clear of every edge. The old rule was `a.x >= 0` — a zero-pixel gutter, which is not a
+ *    layout. A PANEL only has to stay on the surface: a scrim, a column shade and the
+ *    level-complete panel may all run to an edge on purpose, and until this was written no panel
+ *    was checked against anything at all.
  * 2. **Overprint**, unchanged: no two laid-out boxes may intersect.
  * 3. **Clear space.** Two lines of TEXT that share a row must be separated by `minGap` pixels of
  *    horizontal white. Strict intersection alone called `128×128·MAPPED 91%` — a separator dot
@@ -145,6 +148,18 @@ export function auditLayout(boxes, surface, options) {
   const panels = boxes.filter((b) => b.kind === 'panel');
   /** @type {string[]} */
   const problems = [];
+  // Panels keep the SURFACE, not the gutter: a scrim, a column shade and the level-complete panel
+  // are all allowed to run to an edge, and a text gutter applied to them would be a rule about a
+  // different thing. What is never allowed is a panel leaving the screen — the shape of the defect
+  // that clamped the level-complete panel off-screen in the first place. The rule used to iterate
+  // `texts` only, so no panel had ever been checked at all; its docblock nonetheless said "a box".
+  for (const p of panels) {
+    if (p.x < 0 || p.y < 0 || p.x + p.w > surface.w || p.y + p.h > surface.h) {
+      problems.push(
+        `${p.label} panel at ${p.x},${p.y} ${p.w}×${p.h} leaves the ${surface.w}×${surface.h} surface`,
+      );
+    }
+  }
   for (let i = 0; i < texts.length; i++) {
     const a = texts[i];
     if (a.x < gutter || a.y < gutter || a.x + a.w > surface.w - gutter || a.y + a.h > surface.h - gutter) {
@@ -269,13 +284,23 @@ export function playingState(phase = 'playing') {
   };
 }
 
-/** The viewports every layout is audited at: desktop 720p, a phone at dpr 3 and 2, and a phone on its side. */
+/**
+ * The viewports every layout is audited at: desktop 720p and 1080p, a modern phone at dpr 3 and 2,
+ * a phone on its side — and the two SHORT phones, which this list had no entry for at all.
+ *
+ * 320×568 is the iPhone SE that `src/input/touch-overlay.test.mjs` names as a supported size and
+ * 320×480 is the shortest screen the touch overlay still lays out; the full map's legend was
+ * sitting 8 px under the MAP and PAUSE buttons at one and clearing them by a single pixel at the
+ * other, and neither this list nor `tools/shot-ui.mjs`'s set had a 320-wide entry to notice.
+ */
 export const VIEWPORTS = Object.freeze([
   Object.freeze({ w: 1280, h: 720, dpr: 1, name: '1280x720' }),
   Object.freeze({ w: 390, h: 844, dpr: 3, name: '390x844@3' }),
   Object.freeze({ w: 390, h: 844, dpr: 2, name: '390x844@2' }),
   Object.freeze({ w: 844, h: 390, dpr: 3, name: '844x390@3' }),
   Object.freeze({ w: 1920, h: 1080, dpr: 1, name: '1920x1080' }),
+  Object.freeze({ w: 320, h: 568, dpr: 2, name: '320x568@2' }),
+  Object.freeze({ w: 320, h: 480, dpr: 2, name: '320x480@2' }),
 ]);
 
 /**

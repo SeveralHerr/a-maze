@@ -1,6 +1,6 @@
 {
-  "updated": "2026-09-22T08:39:50.180Z",
-  "iteration": 34,
+  "updated": "2026-09-22T10:06:47.612Z",
+  "iteration": 35,
   "passThreshold": 8.5,
   "wave": "deep",
   "waves": {
@@ -840,12 +840,26 @@
       ]
     },
     "ui": {
-      "score": 7.8,
+      "score": 8,
       "pass": false,
-      "lastScoredRound": 2,
       "errors": 0,
-      "note": "4 blocker/high issue(s); 7.8 < 8.5",
-      "verdict": "FAIL at 7.8 (PASS needs >= 8.5 and no high findings; there are four). Zero console, page or request errors attributable to the module across every run - preview harness at 1280x720 and 390x844, the real game driven by keyboard/mouse/touch, and a combat-mode run - and `npx tsc -p src/ui` plus all 50 test files are green. The craft is genuinely premium in places: the gold gothic wordmark holds up magnified 3x against docs/art-reference.png, the 128x128 labyrinth on a 390 px phone is a standout, the boon cards and the low-fuel alarm are release quality, and the layout-probe + allocation-budget machinery (with a proven-red control) is better instrumentation than most shipped web games have. What keeps it off 8.5 is four defects a player meets in a normal first session, all certified clean by the module's own gates: every descent past depth 1 fires a `+<total score>` pop because hud.reset() zeroes the pop baselines and main.js:900 calls it on every level transition; concurrent pops share one origin and one row and overprint at all five viewports, contradicting the comment at hud.js:935; the level-complete panel with a boon offer hangs 7 px off the bottom of a 960x540 surface (itch's embed size) and 2 px at 1366x768; and auditLayout cannot see that because its on-surface rule iterates text and art boxes only and never checks a panel. Fix the audit first and let it report the overflow, then the pops. With those and the banner-over-LIFE overprint closed, this module is comfortably an 8.5+."
+      "lastScoredRound": 3,
+      "note": "3 medium issue(s); 8.0 < 8.5. All four round-2 blocker/high findings closed AND gated.",
+      "verdict": "REVISED to 8.0, up from 7.8 — below the 8.5 bar, but every one of the four defects that kept it there is now closed and, more importantly, held down by a gate the integrator drove RED on purpose before believing it. (1) The descent/Continue pop: `hud.reset()` now sets `lastLevel = -1` beside the existing `mapFoundSync = true`, so the next frame takes the levelChanged branch and ADOPTS run.score/fuel/gems instead of popping the whole restored total — the Continue path (main.js:461) and the level transition (main.js:917) both go through it. (2) Concurrent pops: `pop()` now places each pop one pitch above the current drawn position of the highest pop still in the air, which is a guarantee rather than a scatter because `popRise` is concave — a younger pop always rises faster, so the gap can only widen for ANY delay, not just the swept ones. The old separation was `drift * t`, exactly 0 on the one frame where two pops are born together, which is an ordinary frame (a gem pays score while a flask pays fuel). `popSize`/`popRiseSpan`/`popRise` are now shared by `pop()` and `drawPops()` so the stack pitch cannot drift from the glyphs it is derived from. (3) The 960x540 level-complete panel: auditLayout now checks PANELS as well as texts (panels keep the surface, texts keep the gutter) — its docblock had claimed to cover \"a box\" while iterating text only, so no panel had ever been checked at all — and the boon case is clean at all three sizes. (4) The banner-over-LIFE overprint: proven absent by measurement at all seven viewports, and the integrator turned that throwaway probe into a kept gate over the sixteen shipped notice strings, read out of deep-fx.js/main.js/hud.js rather than transcribed. Two more defects the builder found on its own are also closed: TOUCH_DECK_CSS_H had mirrored four of src/input's five deck numbers and missed the 8 px `.amaze-touch-deck { margin-bottom }` floor in styles.css, which put the full map's legend 8 px INSIDE the MAP and PAUSE buttons at 320x480 and cleared them by exactly 1 px at the iPhone SE size the touch tests name as supported (the seam comment claiming \"a mirror a few pixels low costs clearance, not correctness\" was simply false); and map.js's flat 1/3 deck-reservation cap, written for a short LANDSCAPE phone, took another 6 px off that clearance on a 320x480 portrait where the 174 CSS px deck is 36 % of the screen. VIEWPORTS gained 320x568 and 320x480, which turned three green tests red on their first run. GATES: 57/57 test files (1,047 tests), typecheck clean, npm audit --omit=dev clean (zero runtime dependencies), shot-ui 11 shots / 0 overlapping control pairs / 0 console errors. NINE mutants driven red by the integrator — the pop stack, the pop ceiling, the reset adopt, the deck floor, the portrait cap, the title deck fit, the quietCap rank, the panel-on-surface rule and the banner placement — so none of these gates is a green light nobody has seen go red. WHAT KEEPS IT OFF 8.5: three mediums, none of them a defect a player meets. The largest is structural — menus.js is 5,118 lines, hud.js 2,735 and map.js 2,082 against the project's 500-line gate, which is why a rule like the deck mirror could sit wrong for two waves without anyone reading past it. The second is that `notice()` will hang its plaque off a 390x844 phone for a string of ~44 characters (254 UI px of plaque on a 234 px surface) and the rule that prevents it lives at ONE call site in trackOil instead of inside notice(); eleven external callers in main.js and deep-fx.js have no such guard and none of their strings is long enough today, which is luck rather than design. The third is the portrait dead band, below.",
+      "issues": [
+        "[medium] src/ui/menus.js is 5,118 lines, hud.js 2,735, map.js 2,082 — all far past the 500-line gate. This is the standing reason a wrong constant (TOUCH_DECK_CSS_H) survived two waves. A closure-module-split of menus.js (title / end screens / options / shrine+boon / confirm) is the single highest-value refactor left in this module.",
+        "[medium] src/ui/hud.js notice(text): the \"does this sentence fit a phone\" rule lives at its one call site in trackOil, not inside notice(). Measured over the 16 shipped notice strings at all 7 audited viewports: exactly one overflows — the oil hint's long form, a 254 UI px plaque on a 234 px surface at 390x844 (-10 px off the left edge), and 244 on 195 at dpr 2. The 11 external callers in src/main.js and src/deep-fx.js have no guard; the longest of their strings (\"Your Torch Is Taken - Hunt It Down\") fits today. Fix: move the fit check into notice() (wrap to two lines, or step the plaque down to the SURFACE width), then delete the LONG_FORM exclusion in geometry.test.mjs's banner sweep, which is the gate that will then cover it.",
+        "[medium] 169 CSS px of dead black between the world band and the thumb deck at 390x844 (190 at 414x896) while PLAYING — the builder's CONTRACT request, DEFERRED by the integrator, see modules.ui.contractRequests."
+      ],
+      "contractRequests": [
+        {
+          "request": "Let the portrait world band grow past 4:3 toward the thumb deck, capped at `deckTop - bandTop` or 1:1 whichever is smaller, keeping the 42 %-of-height centre only as a fallback. Assertion offered: at 390x844 and 414x896 the gap between m.viewY + m.viewH and the deck top must be under 6 * m.u.",
+          "verdict": "DEFERRED, not rejected — the premise is correct and the fix is a wave, not a seam repair.",
+          "measured": "The dead gap is real and confirmed on the picture (logs/ui-lite-ui/phone-play.png) and in arithmetic: 169 CSS px at 390x844, 190 at 414x896, 35 at 320x568. The renderer can already draw the taller band — raycaster.js holds the width at MIN_W 320 and grows rows to MAX_H 400, so the grown aspects (0.844 at 390x844, 0.826 at 414x896, 1.164 at 320x568) are all inside its range. main.js:1231 simply hard-codes `cssW * 0.75` in portrait and never asks for the rows. So the space IS recoverable.",
+          "whyDeferred": "The cap the request names is `deckTop`, and the deck is HIDDEN outside play — so on the title screen the cap becomes the floor. Measured: the portrait title needs 288 CSS px under the band at 390x844, 300 at 414x896 and 177 at 320x568; growing the band to the floor leaves 148, 157 and 49. The menu would be crushed at every portrait size. A band that is one height while playing and another on the title is a PHASE-DEPENDENT layout, and layout() runs on resize/orientationchange only and knows nothing of the phase; making it phase-aware means resizing the raycaster, post and textures on every phase change including mid-run at levelComplete, and re-fitting every portrait menu screen. It also raises the phone framebuffer from 320x240 (76.8 k px) to ~320x379 (121 k px), +58 % fill, which needs a verify.mjs run on a phone profile before it can be believed. That is a layout wave with its own shots and its own perf gate, not an integration seam fix, and half of it landed blind would be worse than the 169 px.",
+          "acceptanceCriteria": "Keep the builder's assertion as the acceptance test for that wave: at 390x844 and 414x896 the gap between m.viewY + m.viewH and the deck top under 6 * m.u WHILE PLAYING, plus the existing portrait title promise (wordmark above the band, every menu row below it) still green at 320x480, and renderer render-ms inside budget at 320x400."
+        }
+      ]
     }
   },
   "metrics": {
@@ -1382,6 +1396,21 @@
       "module": "renderer",
       "score": 7,
       "note": "Lite gauntlet: renderer 6.0 -> 7.0, still FAIL against the 8.5 threshold. Builder closed 5 high and 2 medium issues (Gorger warm:false, head on its own material, stride bob + knuckle lift, claws off the teeth, paintEyes refuses a non-glow core/bloom, rimLight no longer erases self-lit texels, colormap.js split out of raycaster.js 3699 -> 3534 lines) and declared per-kind gaitMax/viewMax bounds. Integrator ran npm test (57 files, 1 024 tests), typecheck, npm audit --omit=dev and shot-deep (16/16 subjects); drove 8 mutants red to prove the new gates actually guard what they name - and found two gates of its own wrong in the process (a whole-document search that passed vacuously, and a paraphrased CreatureDef missing two fields). Applied the builder’s 3 CONTRACT requests to ARCHITECTURE.md §4.5 (11 previously undocumented files now have entries, 19/19) and added contract.test.mjs, the directory-derived gate the builder deferred until the contract text existed. 6 issues remain, 4 of them wallfx.js art."
+    },
+    {
+      "iteration": 35,
+      "updated": "2026-09-22T10:06:47.612Z",
+      "wave": "lite-gauntlet",
+      "module": "ui",
+      "score": 8,
+      "note": "Lite gauntlet: ui 7.8 -> 8.0, still under the 8.5 bar but with all four round-2 blocker/high findings closed AND gated. Builder: pop() now STACKS against the concave popRise (a guarantee, not a scatter), reset() sets lastLevel = -1 so Continue adopts rather than pops the restored run, TOUCH_DECK_CSS_H gained the 8 px styles.css floor it had missed, map.js's deck cap became orientation-aware, drawTitle fits the wordmark AND subtitle into the upper deck together and clamps the footer under the menu's rank, auditLayout finally checks panels, and VIEWPORTS gained 320x568 and 320x480. Integrator: ran npm test (57 files), typecheck, npm audit --omit=dev and shot-ui; drove NINE mutants red to prove each new gate guards what it names; found the banner-over-LIFE overprint already dead and kept the probe as a gate over the 16 shipped notice strings (derived from deep-fx.js/main.js/hud.js, not transcribed) — which immediately exposed that notice() overflows a phone for a 44-character string and that its fit rule sits at one call site; and added the 320x480 viewport plus the first title shots to tools/shot-ui.mjs, so the picture set finally covers the sizes and screens the arithmetic now covers. The builder's CONTRACT request (grow the portrait band toward the deck) is DEFERRED with the measurement that decides it: the renderer can draw it, but the cap is phase-dependent and the title menu needs 288 CSS px of the 148 it would be left.",
+      "gates": {
+        "tests": "57/57 files, 1,047 tests",
+        "typecheck": "clean",
+        "audit": "npm audit --omit=dev — 0 vulnerabilities (zero runtime dependencies)",
+        "shotUi": "11 shots, 0 overlapping control pairs, 0 console errors",
+        "mutants": "9/9 driven red"
+      }
     }
   ],
   "openIssues": [
@@ -1412,7 +1441,9 @@
     "Renderer, from the second gauntlet: the masonry keyline is 1.7x too strong (face-to-highlight 2.36:1 against the reference 1.40:1), so walls read as framed grey panels. MORTAR 3->2 and softer bevel steps in textures.js paintBlock.",
     "Renderer, from the second gauntlet: the carried torch reads cool (near wall r-b -10 with no sconce in frame), so all the amber in the game belongs to sconces. PLAYER_WARM 0.35 -> ~0.50 and a 1.5 power instead of squaring; the test pins only the relative delta and never the absolute sign, which is how it drifted.",
     "UI, from the second gauntlet: the boon deep link screenshots the wrong screen under reduced motion; the level-complete plaque is half-empty for ~1.8 s; the phone corner map sits under the look thumb.",
-    "HUD: a fuel pop and a score pop that land in the same frame draw over one another and neither is legible. Seen in logs/descent/sw-crawler.png, where \"+1:53\" and \"50\" overlap."
+    "UI (lite gauntlet round 3): src/ui/hud.js notice() will hang its plaque off a 390x844 phone for a ~44-character string; the fit rule lives at one call site (trackOil) rather than inside notice(), and the 11 external callers in main.js/deep-fx.js have no guard. Measured, gated around, recorded in modules.ui.issues.",
+    "UI (lite gauntlet round 3): 169 CSS px of dead black between the world band and the thumb deck at 390x844 while playing. The renderer can already draw a taller portrait band (rows to MAX_H 400); main.js:1231 hard-codes cssW * 0.75. Deferred as its own wave — the cap is phase-dependent, see modules.ui.contractRequests.",
+    "UI (lite gauntlet round 3): menus.js 5,118 / hud.js 2,735 / map.js 2,082 lines against the 500-line gate."
   ],
   "stressGate": {
     "pass": true,
