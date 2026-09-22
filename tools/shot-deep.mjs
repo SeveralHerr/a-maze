@@ -11,6 +11,7 @@
 // fails the run. The report lands in logs/deep-<tag>/report.json.
 //
 // Needs `npm run serve` running and a Chrome/Edge binary (CHROME_PATH overrides).
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -219,7 +220,23 @@ function installStage() {
 
 // ─── Run ─────────────────────────────────────────────────────────────────────────────────────
 
-const report = { tag: TAG, seed: SEED, shots: [], errors: [] };
+// A tag NAME is not a timestamp: `deep-final` sorted last and was 31 minutes older than
+// `deep-r1`, so a before/after built from the names would have published the pre-pass art as
+// the post-pass art. Stamp what produced this set, so a pair can assert which commits it
+// spans instead of trusting a folder name. Never fail a run over it.
+function provenance() {
+  const git = (args) => {
+    try {
+      return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' }).trim();
+    } catch {
+      return null;
+    }
+  };
+  return { commit: git(['rev-parse', '--short', 'HEAD']), dirty: git(['status', '--porcelain']) !== '' };
+}
+
+const { commit, dirty } = provenance();
+const report = { tag: TAG, seed: SEED, commit, dirty, capturedAt: new Date().toISOString(), shots: [], errors: [] };
 const want = (name) => !WANT || WANT.has(name);
 
 /**

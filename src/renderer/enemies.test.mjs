@@ -749,6 +749,59 @@ test('the pickaxe is forged iron, not a white crescent, and the sword still outs
 });
 
 /**
+ * ## The haft is a turned shaft, not a flat slab
+ *
+ * The round above shaped the pick's STEEL and left its wood, and the wood had the identical defect
+ * one material down. The haft was brightened when the pickup was the darkest thing on the floor —
+ * correctly — but as a flat lift: `albedo 1.35` over `ambient 0.78`. Since
+ * `tone = albedo * (amb + (1 - amb) * diff)`, that has a MINIMUM of 1.053 at `diff = 0`, and
+ * `rampPick` clamps to 1. Every haft texel resolved to the top of the wood ramp under every light,
+ * so the shaft rendered as one flat bar with an outline round it — measured, 100% of the body of
+ * all EIGHT swing poses on `woodHilite` alone, 1 of the ramp's 6 body steps, against 7/7 for the
+ * head beside it and 7/7 for the sword. `ambient 0.78 -> 0.20` gives 6-7 of 7 back.
+ *
+ * ### Why this is asserted PER POSE
+ *
+ * Pooling the eight poses into one histogram counts a set in which every pose is individually flat
+ * but the poses land on DIFFERENT steps as well shaded. Pooling does still catch the defect as
+ * shipped (one step, 100%) — but swept over albedo 0.7-1.35 x ambient 0.05-0.78, **20 of 64**
+ * parameter combinations pass pooled and fail per-pose. So a pooled gate would not have held the
+ * FIX down; it would have accepted twenty ways of doing it badly, each of which puts a flat bar in
+ * the player's hand on at least one frame. The player sees one pose at a time, so the claim is
+ * about a frame and the measurement has to be per frame. The floor (`n >= 40`) is there so a haft
+ * that vanished cannot pass by having nothing left to bin.
+ */
+test('the pickaxe haft is a turned shaft, not a flat slab with an outline round it', () => {
+  // Derived from the ramp, never a transcribed list: an extraction that silently matches nothing
+  // has to fail rather than pass vacuously.
+  const ramp = [...RAMPS.wood];
+  assert.ok(ramp.length >= 5, `the wood ramp is only ${ramp.length} long: too short to shade a shaft with`);
+  const step = new Map(ramp.map((v, i) => [v, i]));
+  assert.ok(SET.pick && SET.pick.length > 0, 'the pick has first-person frames');
+
+  for (let i = 0; i < SET.pick.length; i++) {
+    const bins = new Array(ramp.length).fill(0);
+    for (const v of SET.pick[i].indices) {
+      const k = step.get(v);
+      if (k !== undefined) bins[k]++;
+    }
+    // Step 0 is the darkest, which the renderer's outline pass writes round the whole silhouette.
+    // Counting it would let an outline stand in for shading — the very thing being ruled out.
+    const body = bins.slice(1);
+    const n = body.reduce((a, c) => a + c, 0);
+    assert.ok(n >= 40, `pick pose ${i} has only ${n} haft texels off the outline step: there is no haft left to shade`);
+
+    const used = body.filter((b) => b > 0).length;
+    const widest = Math.max(...body) / n;
+    // 4 of 6, and 60%: the shipped haft was 1 step at 100% and the fix runs 5-6 steps at 21-47%,
+    // so this sits well clear of both. It is a claim about "the light draws this shaft", not a pin
+    // on the distribution that happens to ship.
+    assert.ok(used >= 4, `pick pose ${i}'s haft uses only ${used} of the wood ramp's ${body.length} body steps: it is a flat slab, not a turned shaft`);
+    assert.ok(widest <= 0.6, `${(widest * 100) | 0}% of pick pose ${i}'s haft sits on one ramp step: the light is not drawing it`);
+  }
+});
+
+/**
  * ## The torch you are chasing is not dungeon furniture
  *
  * A stolen torch is the one thing on the floor a player has to go and find, and in the shot of the

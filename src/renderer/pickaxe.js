@@ -37,13 +37,24 @@ const PICK_LEAN = -0.3;
 
 /** @type {import('./models.js').Material[]} */
 const PICK_MATS = [
-  // 0 haft: ash, matte — and PALE ash. Measured against the other things on the floor, the pickaxe
-  // was the darkest pickup in the game by a distance: mean luma 43 against the oil flask's 76 and a
-  // gem's 133, on a floor whose own mean is around 40. It is also the sparsest — 547 lit texels in a
-  // 46x45 box, 26% fill, against the flask's 55% — because a pick is mostly the gap between its
-  // arms. Sparse AND dark is two independent reasons to walk past it, and the shape is not the one
-  // that can give.
-  { ramp: RAMPS.wood, albedo: 1.35, spec: 0.12, shine: 12, ambient: 0.78 },
+  // 0 haft: ash, matte.
+  //
+  // The pickup was once the darkest thing on the floor (mean luma 43 against the oil flask's 76 and
+  // a gem's 133, on a floor whose own mean is around 40) and the sparsest with it — 547 lit texels
+  // in a 46x45 box, 26% fill, against the flask's 55%, because a pick is mostly the gap between its
+  // arms. It was brightened for that, correctly. But the brightening was applied to the HAFT as a
+  // flat lift — albedo 1.35 over an ambient of 0.78 — and `tone = albedo * (amb + (1 - amb) * diff)`
+  // then has a MINIMUM of 1.053 at diff 0. The whole haft clamped to the top of the wood ramp for
+  // every texel under every light: measured, 100% of every one of the eight swing poses on
+  // `woodHilite` alone, 1 of the ramp's 6 body steps, against 7/7 for the head beside it and 7/7
+  // for the sword. A bright silhouette with a dark edge is a shape, not a material — the same
+  // sentence that condemned this head's ambient of 0.66 two rounds earlier, left standing on the
+  // wood because only the steel was re-measured.
+  //
+  // 0.78 -> 0.20 lets the light draw the haft again: 5-6 of 6 body steps on every pose, no step
+  // holding more than 47%. The ambient is LOWER than the head's 0.26 on purpose — ash is matte and
+  // takes no specular to speak of, so its shape has to come from the diffuse term alone.
+  { ramp: RAMPS.wood, albedo: 1.05, spec: 0.12, shine: 12, ambient: 0.2 },
   // 1 head: forged steel with a hard narrow highlight, so the arms read as metal and not as bone.
   //
   // At 0.62 albedo the head came out the colour of the iron grate and the tool read as a dark
@@ -85,7 +96,23 @@ const PICK_MATS = [
  * @type {import('./models.js').Material[]}
  */
 const PICK_ITEM_MATS = PICK_MATS.map((m, i) =>
-  i === 1 ? { ...m, albedo: 1.1, ambient: 0.48 } : i === 3 ? { ...m, albedo: 1.2, ambient: 0.54 } : m,
+  // 0 haft: the pickup keeps the flat, bright ash the held tool just gave up, and this is a
+  // measurement rather than an oversight. The floor sprite is ONE view, and in it the haft's
+  // normals barely vary: swept across albedo 1.05-1.30 and ambient 0.20-0.44, the pickup's haft
+  // never fell below 93% of its body on a single ramp step — the light has nothing to draw with
+  // here, unlike the eight swing poses where the same change buys 5-6 steps. Spreading it is
+  // therefore all cost and no shape: every value that moved the haft off the ramp's top also took
+  // the sprite's mean luma from 69.7 to 57.1 at best, under the 60 that `textures.test.mjs` holds
+  // it above precisely because it once shipped at 43 and was walked past. Banding this needs
+  // EXPLICIT value structure — a drawn shadow strip down one side — not a lighting change, and
+  // that is a geometry job this pass did not open. Recorded in STATUS as an open issue.
+  i === 0
+    ? { ...m, albedo: 1.35, ambient: 0.78 }
+    : i === 1
+      ? { ...m, albedo: 1.1, ambient: 0.48 }
+      : i === 3
+        ? { ...m, albedo: 1.2, ambient: 0.54 }
+        : m,
 );
 
 /**
