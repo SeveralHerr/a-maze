@@ -44,6 +44,18 @@ and `/src/ui/preview.html` (module harnesses).
   with `git checkout`: read the file into memory and write the original back in a `finally`.
   Perf and browser gates measure the machine, not the code, while other builders are running:
   check the load before believing a timing failure. Skill: `shared-worktree-guard`.
+  **A STATUS note can outlive the diff it describes, and then it lies.** Iteration 37 opened with
+  `openIssues` reporting three red tests in `raycaster.test.mjs` "against the uncommitted sword-smear
+  work already in this tree (347 lines)". That work was gone — not in HEAD, not in any of the five
+  `.claude/worktrees`, not in either stash (both `WIP on main` at an older commit). Only
+  `pickaxe.js` and `enemies.test.mjs` survived; the two `raycaster` files were back at HEAD. The
+  note was the *last trace* of a lost change. So: before acting on an `openIssues` entry that names
+  uncommitted work, **check the work is still there** (`git status`, the worktrees, the stashes),
+  and when it is not, say so in the entry rather than deleting it — that sentence is the only
+  evidence the loss happened.
+  Corollary, and the reason the rule exists: the defect that work had found was re-found from the
+  picture an iteration later and cost the same effort twice. **Committing is the cheapest possible
+  backup.** Commit behind green gates as soon as a piece stands on its own, not at the end.
 - `src/core`, `src/maze`, `src/state` must run in Node (no DOM at import time).
 - The reducer mutates store-owned state in place; renderer/ui/audio are read-only consumers.
 - Zero allocations per frame in the raycaster and sim hot paths; all tuning numbers live in `src/state/balance.js`; all colours in `src/renderer/palette.js`.
@@ -269,6 +281,88 @@ you think. Three ways this has actually gone wrong here:
   which lives at the root of `src/` — was invisible to it and to CI. The file was there, it passed
   by hand, and the summary line still said 55 of 55. Whenever a new KIND of file gets its first
   test, check the runner's glob actually picks it up.
+- **A tag NAME is not a timestamp, and the folder that sorts last can be the oldest.** Building
+  the change-report page, `logs/deep-final/` was the obvious "after" for the ten-round art pass.
+  It is stamped 23:25 — **31 minutes before `logs/deep-r1/`** and an hour before Round 1's commit
+  — because `deep-r11`…`deep-r30` and `deep-final` belong to the *earlier* feature wave and the
+  art pass restarted the numbering at r1. The true pair is `deep-r1` → `deep-r10`, which
+  `docs/STATUS.json` `artPass2` already recorded and nobody read. Publishing on the name would
+  have illustrated the pass with a picture taken before it started. Two checks, both cheap:
+  order tags by `stat` and by **content** (the after tag must carry the fields the work added —
+  `deep-final` has no `smear` and no `particles`, which Rounds 10 and 4 created, so it *cannot*
+  be post-pass), and prefer the pair the repo's own record names over the one the directory
+  listing suggests. `tools/shot-deep.mjs` now stamps `commit`, `dirty` and `capturedAt` into
+  every `report.json` so the next pair can assert which commits it spans. Skill:
+  `shot-tag-provenance`.
+- **A before/after pair must be interrogated for what ELSE moved.** The same pair was clean on
+  seed, floor and camera for all 16 shots — and `attack-strike` still photographs `poseDrawn` 7
+  against 8, one animation frame apart, so part of what moves between them is the swing, not the
+  fix. Diff every per-shot field, not just the ones that place the camera, and caption what you
+  find; "the same swing, one pose apart" costs a clause and buys the reader's trust.
+- **A whole-frame difference cannot tell you WHERE the change is.** `pickaxe-item` looked like
+  the natural picture for Round 5's pickup relight. Its strong-difference centroid is at
+  (1122, 554) — the held weapon in the corner — while the frame centre, where the report itself
+  says the pickup stands, is at the noise floor. The right shot was `pickaxe-dig`, whose change
+  sits on the tool at 16–19 mean against 0.1–0.4 elsewhere. Establish a noise floor from the
+  shots the work did not touch, then localise each claimed change and confirm it lands where the
+  report says the subject is, before writing the caption.
+
+- **A gate that samples finer than the player does will pass a defect the player sees.** The sword
+  trail's fade was gated by sweeping `phase` at 1/100 and asserting the curve descends smoothly. It
+  does. The player does not sample phase at 1/100: the trail's window is about **six 60 Hz frames**,
+  a fade over its last 40% lands on **two** of them, and what reached the screen was
+  754 → 341 → 37 → 0 — a 54% single-frame step, which is what "pop" means. The loop bound was a
+  round number chosen because a loop needs one; the player's is imposed by the sim step, and nothing
+  in the test knew that number. **If your sweep's resolution is a number you picked, that is the
+  tell.** Sample on the quantum the consumer imposes, assert on CONSECUTIVE samples, and sweep any
+  constant against the real renderer rather than against the ramp (dab area goes as the square of
+  the fade, so the formula's smooth column is not the artefact's). The gate has to live wherever
+  both halves are reachable — the renderer owns the trail and knows nothing about seconds,
+  `balance.js` owns the seconds and knows nothing about pixels — which here meant an integrator
+  test. Skill: `sample-at-the-rate-its-seen`.
+- **The re-shoot is not a formality; it is where the half-fix is caught.** That 54% step was
+  invisible to a green unit test and obvious the moment the swing was photographed again frame by
+  frame. A round is not over when the gate goes green — it is over when the artefact has been
+  looked at again.
+- **A one-shot event needs its listener installed BEFORE the thing that fires it.** `verify.mjs`'s
+  "no creature ever noticed the player" had never once passed, and read as a combat bug. It
+  subscribed to `enemyWake` in a *later* `page.evaluate` than the teleport that drops the player
+  beside a sleeping creature — two round trips, a live clock in between, the event fires once on the
+  transition, and the listener arrives after. Every run reported `wakes: 0` beside `winds: 15` and
+  `playerHits: 10`, which is a creature that has very plainly noticed you. **Read the counters that
+  DISAGREE**: a one-shot counter at zero next to non-zero continuous ones is a window that opened
+  late, not a feature that is broken. Then prove it with a control — the HEAD run's combat block was
+  byte-identical, which rules out "my change did it" in a single run. Every piece was individually
+  correct; only the order was wrong, and order is the one thing a diff of any single block cannot
+  show. Skill: `listen-before-you-trigger`.
+- **A module that returns ONE mutated object cannot be compared with itself.** `weaponView` hands
+  back the same view block every call (deliberately — a fight must not allocate 60 times a second),
+  so `weaponView(hit).kick - weaponView(miss).kick` is **always 0**: the second call overwrote the
+  field before the subtraction ran. Written that way, the gate let a mutant that never released the
+  recoil walk straight through. Snapshot the field into a local before the second call, and treat
+  the test that pins the single-object contract as a standing warning to every comparison in the
+  file. Mutation testing found this; reading did not.
+- **A statistic POOLED over frames answers a question nobody asked.** The pickaxe haft's first gate
+  binned all eight swing poses into one histogram and reported "5 of 6 ramp steps used" — for a set
+  in which every individual pose is flat and the poses merely land on *different* steps. Swept over
+  albedo 0.7–1.35 × ambient 0.05–0.78, **20 of 64** parameter combinations pass pooled and fail
+  per-pose. The player sees one pose at a time, so the claim is about a FRAME and the measurement
+  has to be per frame. Whenever a gate reduces a set of frames, views, levels or viewports to one
+  number, ask which of them the promise is actually about, and assert the worst one.
+- **The fix that was applied to one material is owed to the one beside it.** Round 5 measured the
+  pick's steel, found "a bright silhouette with a dark edge is a shape, not a material", and cut the
+  head's ambient 0.66 → 0.26. The haft sat at **0.78** the whole time, one line above, with the
+  identical defect — `tone = albedo * (amb + (1 - amb) * diff)` has a MINIMUM of 1.053 there, so
+  every texel clamped to the top of the wood ramp under every light. It survived a ten-round art
+  pass because the round was named for the steel. When a material-level defect is found, re-run the
+  same measurement over **every material on the object** before closing the round.
+- **A mutant that does not change what the gate measures is not a mutant.** Collapsing the haft
+  lathe from 10 segments to 3 was reported as a SURVIVOR and is nothing of the kind: it produces
+  byte-identical output (5 steps, 47%, 7 texels wide, 507 texels), because `segs` does not survive
+  rasterisation on a 7-texel shaft. Before recording a survivor, check the mutant actually moved the
+  measured quantity — otherwise the score understates the gate and sends the next person hunting a
+  gap that is not there. The same run's first mutation report read 0/4 killed because the harness
+  matched TAP's `# Subtest:` header instead of the `not ok` verdict line: suspect the harness first.
 
 - **A bug reported as "X doesn't work on itch" is a bug in a CONTEXT the local page does not have.**
   "The buttons and the movement keys don't always work, I think it's fullscreen" was three
@@ -290,7 +384,6 @@ you think. Three ways this has actually gone wrong here:
   including a fake-DOM edit the new tests depend on. `git stash list` then `git stash pop` got it
   back, and the tell was the harness reporting the file had changed on disk. To look at a diff,
   use `git diff`; to look at a clean tree, use a worktree. See `shared-worktree-guard`.
-
 
 ## Layout is arithmetic, not photography
 A screenshot answers "does this look wrong" only if the defect happens to be where you looked.
