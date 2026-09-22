@@ -307,21 +307,40 @@ try {
   }, 900);
 
   // 5a ── A pickaxe on the floor, and the HUD chip once it is carried.
+  //
+  // The PLAYER walks to the item, rather than the item being dragged in front of the player: the
+  // renderer's item spatial index is built when the level is installed and is NOT rebuilt when an
+  // item's coordinates change, so a moved item is queried at the bucket it used to be in and
+  // simply is not drawn. The first version of this shot did move it — and photographed a nearby
+  // oil flask instead, while the subject check (which only asked where the item *was*) passed.
   await shot(page, 'pickaxe-item', '5 pickaxe', () => {
     const S = window.__stage;
     S.steady();
     S.clear();
     const s = window.__game.state();
-    const c = S.corridor(5);
-    const a = Math.atan2(S.DY[c.d], S.DX[c.d]);
-    S.place(c.x + 0.5, c.y + 0.5, a);
-    // A REAL pickaxe item of this floor, moved into the corridor (its bucket is not needed to draw it).
+    const { tiles, width } = s.levelData.maze;
     const pick = s.levelData.items.find((i) => i.kind === 'pick' && !i.taken);
     if (!pick) return { ok: false, why: 'this floor has no pickaxe item' };
-    pick.x = c.x + 0.5 + S.DX[c.d] * 1.6;
-    pick.y = c.y + 0.5 + S.DY[c.d] * 1.6;
+    // Stand back down whichever open direction has room, looking at it.
+    const px = Math.floor(pick.x);
+    const py = Math.floor(pick.y);
+    let best = null;
+    for (let d = 0; d < 4; d++) {
+      let n = 0;
+      while (n < 3 && tiles[(py + S.DY[d] * (n + 1)) * width + px + S.DX[d] * (n + 1)] === 0) n++;
+      if (best === null || n > best.n) best = { d, n };
+    }
+    if (best === null || best.n < 1) return { ok: false, why: 'the pickaxe is in a pocket with no approach' };
+    const back = Math.min(best.n, 1.6);
+    S.place(px + 0.5 + S.DX[best.d] * back, py + 0.5 + S.DY[best.d] * back, Math.atan2(-S.DY[best.d], -S.DX[best.d]));
     s.run.picks = 2;
-    return { ...S.inView(pick.x, pick.y, 3), picks: s.run.picks };
+    // Far enough back that the pickup radius (0.75 tiles) cannot swallow it before the shutter.
+    return { ...S.inView(pick.x, pick.y, 3), picks: s.run.picks, taken: pick.taken };
+  }, 450, () => {
+    const s = window.__game.state();
+    const pick = s.levelData.items.find((i) => i.kind === 'pick');
+    // It must still be ON THE FLOOR in the frame that was shot, not already collected.
+    return { ok: pick !== undefined && pick.taken === false, stillOnFloor: pick ? !pick.taken : false };
   });
 
   // 5b ── Dig: the wall at the end of a corridor, through the real action, mid-dust.
