@@ -32,6 +32,33 @@ const TAG = arg('tag', 'swing');
 const SEED = Number(arg('seed', String(0xa11a2e)));
 const URL_BASE = arg('url', 'http://localhost:5173');
 const ONLY = arg('only', null);
+/**
+ * Runs this tool knows.
+ *
+ * `bite` and `whiff` are the SAME scene — a crawler in reach, the camera fixed — and differ only in
+ * the pinned `attack.hits`. That is what isolates the card: the card reads `hits` and nothing else
+ * about the result, so the pair holds the world still and moves only the weapon. `hit` and `miss`
+ * do not form such a pair (one has a creature in the frame and the other does not), and a
+ * whole-frame difference between those two is 28-37% of pixels almost none of which is the sword.
+ */
+const RUNS = Object.freeze([
+  { name: 'miss', target: false, hits: null },
+  { name: 'hit', target: true, hits: null },
+  // The card-isolation pair: an EMPTY corridor, pinned to `hits` 0 and 1. Nothing else in the frame
+  // can move, so every changed pixel is the weapon.
+  //
+  // With a creature present the pair is contaminated twice over — it stands in the crop, and pinning
+  // `hits` makes the sim re-resolve the strike every frame, so it also flashes white and takes
+  // knockback. Measured: 6.4% of pixels still differed at steps 17 and 20, where the recoil has
+  // provably let go (`BITE_SECONDS` is 0.08 s and those steps are at 0.100 and 0.150), against a
+  // 0.01% noise floor on a genuinely identical scene. That residue was entirely the crawler.
+  //
+  // An empty corridor is not a contrived state: `resolveSwing` sets `hits = 1` for a blade that
+  // bites a WALL when it found no creature, so this pair is a swing into stone against a swing
+  // through air — both of which a player does constantly.
+  { name: 'solo-whiff', target: false, hits: 0 },
+  { name: 'solo-bite', target: false, hits: 1 },
+]);
 const OUT = path.join(ROOT, 'logs', `swing-${TAG}`);
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -159,7 +186,7 @@ function installStage() {
      * instead of looking authoritative. A harness that cannot hold its subject still has to admit
      * which frame it caught.
      */
-    pin(st, t) {
+    pin(st, t, hits) {
       S.unpin();
       const tick = () => {
         const a = S.st().attack;
@@ -167,6 +194,13 @@ function installStage() {
           a.st = st;
           a.t = t;
           a.buffer = 0;
+          // `hits` pinned too, when the caller asks. The card reads exactly this field and nothing
+          // else about the result (§4.11), so forcing it photographs precisely the state the sim
+          // produces on a landed blow — while the WORLD is held identical. That is the only way to
+          // isolate the card: with a crawler standing in the frame, a whole-frame difference
+          // between a connecting run and a whiffing one is 28-37% of pixels and almost all of it is
+          // the creature, not the weapon.
+          if (hits !== undefined && hits !== null) a.hits = hits;
         }
         S._pin = requestAnimationFrame(tick);
       };
@@ -229,8 +263,9 @@ try {
   }
   await page.evaluate(installStage);
 
-  for (const run of ['miss', 'hit']) {
-    if (ONLY && ONLY !== run) continue;
+  for (const spec of RUNS) {
+    const run = spec.name;
+    if (ONLY && !ONLY.split(',').includes(run)) continue;
     const rows = [];
     // Stage once per run: the camera and the target do not move between steps, so anything that
     // differs between two frames is the ANIMATION and nothing else.
@@ -253,13 +288,13 @@ try {
       }
       window.__game.state().run.iframes = 5;
       return { ok: true, run: c.n, target: e ? { x: +e.x.toFixed(2), y: +e.y.toFixed(2) } : null };
-    }, run === 'hit');
+    }, spec.target);
     if (!setup.ok) throw new Error(`could not stage the ${run} run: ${setup.why}`);
 
     for (const s of STEPS) {
       await page.evaluate((v) => {
-        window.__stage.pin(v.st, v.t);
-      }, s);
+        window.__stage.pin(v.st, v.t, v.hits);
+      }, { ...s, hits: spec.hits });
       await sleep(140);
       const m = await page.evaluate(() => {
         const g = window.__game;

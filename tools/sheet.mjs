@@ -19,6 +19,13 @@ const MATCH = arg('match', '');
 const COLS = Math.max(1, Number(arg('cols', '6')) | 0);
 const SCALE = Number(arg('scale', '0.5'));
 const OUT = path.resolve(ROOT, arg('out', path.join(DIR, 'sheet.png')));
+/**
+ * `--strip`: one seamless row, no padding, no captions, no borders — a sprite sheet for CSS
+ * `background-position` animation rather than a contact sheet for a human to read. The two want
+ * opposite things (a reviewer needs the labels; an animation needs the frames to abut exactly), so
+ * it is a flag on the same composition rather than a second tool that would drift from this one.
+ */
+const STRIP = args.includes('--strip');
 
 function findChrome() {
   const env = process.env.CHROME_PATH;
@@ -42,7 +49,7 @@ try {
   const page = await browser.newPage();
   await page.setViewport({ width: 800, height: 600 });
   const size = await page.evaluate(async (payload) => {
-    const { imgs, cols, scale } = payload;
+    const { imgs, cols, scale, strip } = payload;
     const loaded = await Promise.all(imgs.map((o) => new Promise((res) => {
       const im = new Image();
       im.onload = () => res({ im, name: o.name });
@@ -50,11 +57,12 @@ try {
     })));
     const cw = Math.round(loaded[0].im.width * scale);
     const ch = Math.round(loaded[0].im.height * scale);
-    const pad = 3;
-    const cap = 16;
-    const rows = Math.ceil(loaded.length / cols);
+    const pad = strip ? 0 : 3;
+    const cap = strip ? 0 : 16;
+    const rows = strip ? 1 : Math.ceil(loaded.length / cols);
+    const perRow = strip ? loaded.length : cols;
     const cv = document.createElement('canvas');
-    cv.width = cols * (cw + pad) + pad;
+    cv.width = perRow * (cw + pad) + pad;
     cv.height = rows * (ch + cap + pad) + pad;
     const g = cv.getContext('2d');
     g.imageSmoothingEnabled = false;
@@ -62,21 +70,25 @@ try {
     g.fillRect(0, 0, cv.width, cv.height);
     g.font = '12px monospace';
     loaded.forEach((o, k) => {
-      const x = pad + (k % cols) * (cw + pad);
-      const y = pad + ((k / cols) | 0) * (ch + cap + pad);
-      g.fillStyle = '#ffd479';
-      g.fillText(o.name.replace(/\.png$/, ''), x + 2, y + 12);
+      const x = pad + (k % perRow) * (cw + pad);
+      const y = pad + ((k / perRow) | 0) * (ch + cap + pad);
+      if (!strip) {
+        g.fillStyle = '#ffd479';
+        g.fillText(o.name.replace(/\.png$/, ''), x + 2, y + 12);
+      }
       g.drawImage(o.im, x, y + cap, cw, ch);
-      g.strokeStyle = '#3a3a4a';
-      g.strokeRect(x + 0.5, y + cap + 0.5, cw - 1, ch - 1);
+      if (!strip) {
+        g.strokeStyle = '#3a3a4a';
+        g.strokeRect(x + 0.5, y + cap + 0.5, cw - 1, ch - 1);
+      }
     });
     document.body.style.margin = '0';
     document.body.appendChild(cv);
     return { w: cv.width, h: cv.height };
-  }, { imgs, cols: COLS, scale: SCALE });
+  }, { imgs, cols: COLS, scale: SCALE, strip: STRIP });
   await page.setViewport({ width: size.w, height: size.h });
   await page.screenshot({ path: OUT, clip: { x: 0, y: 0, width: size.w, height: size.h } });
-  console.log(`${files.length} frames → ${path.relative(ROOT, OUT)} (${size.w}x${size.h})`);
+  console.log(`${files.length} frames → ${path.relative(ROOT, OUT)} (${size.w}x${size.h})${STRIP ? ` — frame ${size.w / files.length}x${size.h}` : ''}`);
 } finally {
   await browser.close();
 }
