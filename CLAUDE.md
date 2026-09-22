@@ -297,6 +297,30 @@ and that `docs/STATUS.json` knows nothing about. Two rules follow:
   "one unreviewable 46-file diff". Score, fix, verify, commit — then the next module.
 Corollary for reporting: when a run is cut short, say which gates *did not run*. "Tests are
 green" is true and misleading if `verify.mjs`, the stress gate and the re-score never happened.
+- **The sequence IS the checkpoint.** The cheapest way to make a pass survive interruption is to
+  stop making it one run: one module per workflow invocation, launched one at a time, each
+  committing its own folder behind its own green gates. Four modules is four invocations, not a
+  loop over four. `verify.mjs` being killed mid-run at the end of such a pass cost nothing,
+  because the four module commits were already in. Skill: `lite-gauntlet`.
+- **Run the expensive gates once, at the end of the sequence.** `stress.mjs` and `verify.mjs` are
+  minutes each; putting them in every module's gate is most of the saving gone, and putting them
+  in none of them is how a change to `raycaster.js` hot paths ships without ever meeting the cap
+  level. Once, over the combined result, is the answer — and say so while the runs are going, so
+  the omission is a plan rather than a discovery.
+- **An unfinished gate leaves artefacts that look like evidence.** `verify.mjs` writes its
+  screenshots as it goes and `logs/<tag>.json` last. A killed run therefore leaves a folder of
+  PNGs and no numbers — and the PNGs photograph fine. Check for the JSON before reporting
+  anything from that tag; absent it, there are no fps, heap or console-error results, whatever
+  the pictures show.
+- **A process note from a module builder is still integrator territory.** Two builders this pass
+  improved `CLAUDE.md` from what their own run taught them. The content was right and both
+  flagged it, but a rule that says "edit only your folder" and a task that produces a lesson
+  worth writing down need somewhere for the lesson to go: return it in `notAddressed` prefixed
+  `PROCESS:`, the way `CONTRACT:` already works, and let the gate agent apply it.
+- **A test count is a measurement, and summaries are not runners.** A count taken from a builder's
+  prose and repeated in a report drifts from the suite within one commit — 1047 was reported for
+  a suite the runner put at 1039 after it had *gained* eleven tests. Take it from the run you are
+  reporting, or do not state it.
 
 ## A staged screenshot must assert its own subject
 "Take a screenshot of each feature" is a gate, and it fails the same silent way every other gate
