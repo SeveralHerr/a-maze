@@ -1857,6 +1857,12 @@ export const DEEP = Object.freeze({
   SPIKE_MIN_SPEED: 1.1,
   /** Seconds between further wounds while the body stays pressed into the spikes. */
   SPIKE_TICK_S: 1,
+  /**
+   * How long the pickaxe stroke the player SEES lasts, seconds. A little longer than a sword swing
+   * (0.44): a pick is heavier, and the wall is already gone by the first frame of it, so the only
+   * thing the length costs is how long the tool stays in view.
+   */
+  DIG_SWING_S: 0.52,
   /** How far the pickaxe reaches, tiles, and the DDA's cell budget for that ray. */
   DIG_REACH: 1.6,
   DIG_MAX_CELLS: 4,

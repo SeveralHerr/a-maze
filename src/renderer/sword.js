@@ -11,7 +11,8 @@
 import { RAMPS } from './palette.js';
 import { box, createMesh, lathe, renderMesh } from './models.js';
 import { AREA, SIZE, rampPickChunky, rampPickFlat } from './textures.js';
-import { limb, rollMesh, scaleMeshXYZ } from './creature-kit.js';
+import { rollMesh, scaleMeshXYZ } from './creature-kit.js';
+import { addFist } from './hand.js';
 
 /** @typedef {import('./models.js').Mesh} Mesh */
 
@@ -165,26 +166,7 @@ function swordMesh() {
   // Squashed in z, for the same reason the blade is: a lathe is a solid of revolution, so an
   // unsquashed one is a BALL, and a ball has no front for knuckles to sit on. Flattening it gives
   // the fist a back, a front and two sides — and puts its front surface at a known depth.
-  const fist = createMesh();
-  lathe(fist, [[3.8, 0.8], [5.4, 2.6], [5.6, 5.6], [4.8, 8.4], [3.2, 9.4]], 4, { segs: 12, capBottom: true });
-  scaleMeshXYZ(fist, 1, 1, 0.72);
-  m.p.push(...fist.p);
-  m.n.push(...fist.n);
-  m.t.push(...fist.t);
-  // Knuckle ridges across the FRONT of the fist (+z, toward the eye). They were at z=3.4 on a fist
-  // whose surface reached z=5.6, so every ridge was BURIED inside the body it was meant to sit on
-  // and the hand rendered as a featureless grey lump. The fist's front is now at z≈4.0, so they go
-  // just proud of it.
-  for (let k = 0; k < 4; k++) {
-    const y = 2.7 + k * 1.75;
-    const half = 3.5 - k * 0.35;
-    limb(m, [[-half, y, 4.1], [half, y, 4.1]], 1.0, 5);
-  }
-  // The thumb, laid across the grip on the near side: the detail that says "fist" rather than "tube".
-  limb(m, [[-3.6, 8.4, 3.0], [-0.8, 5.8, 4.6], [1.5, 3.2, 4.4]], 1.55, 5);
-  // A stub of wrist, and no more: an arm long enough to see is an arm long enough to point somewhere
-  // no arm goes once the sword has rolled ninety degrees.
-  lathe(m, [[4.4, -3.4], [4.9, -1.6], [4.2, 0.6]], 4, { segs: 10 });
+  addFist(m, 4, 5);
   return m;
 }
 

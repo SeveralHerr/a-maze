@@ -248,7 +248,10 @@
  * enemies the open swing has already touched, so a strike window resolves exactly once. `buffer`
  * is the seconds left on a press remembered while the sword was busy (`COMBAT.ATTACK_BUFFER`); it
  * ages only while the sword is idle, so a press lands whatever moment of the recovery it arrived in.
- * @typedef {{st:0|1|2|3, t:number, hits:number, buffer:number}} AttackState
+ * `dig` is seconds left of a PICKAXE stroke, which runs on the same clock and is drawn on the same
+ * card as the sword but resolves nothing — `digWall` has already broken the wall by the time the
+ * first frame of it is on screen (§4.13).
+ * @typedef {{st:0|1|2|3, t:number, hits:number, buffer:number, dig:number}} AttackState
  */
 
 /**

@@ -454,8 +454,18 @@ try {
     await page.evaluate(() => window.__game.input.clear());
     await shot(page, 'pickaxe-dig', '5 pickaxe', () => {
       const s = window.__game.state();
-      return { ok: s.breaks.length > 0 && s.run.picks === 0, breaks: s.breaks.length, picksLeft: s.run.picks, nowLookingAt: window.__stage.lookingAt(1.6) };
-    }, 120);
+      // The TOOL has to be in the shot, not just the hole. A dig that showed the sword while a wall
+      // vanished was a hole opening by magic, and the old version of this check — breaks and picks
+      // — passed for every one of those frames. `attack.dig` is the stroke's own clock, and the
+      // renderer's `weapon` stat says which pose actually reached the framebuffer.
+      return {
+        ok: s.breaks.length > 0 && s.run.picks === 0 && s.attack.dig > 0,
+        breaks: s.breaks.length,
+        picksLeft: s.run.picks,
+        digLeft: +s.attack.dig.toFixed(2),
+        nowLookingAt: window.__stage.lookingAt(1.6),
+      };
+    }, 120, () => ({ ok: window.__game.renderStats().weapon >= 0, poseDrawn: window.__game.renderStats().weapon }));
     report.shots[report.shots.length - 1].before = before;
   }
 

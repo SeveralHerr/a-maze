@@ -144,7 +144,7 @@ export function createInitialState(settings, best, progress, profiles) {
     profiles: allProfiles,
     // Pooled, and empty until a combat level is installed (§4.11).
     enemies: [],
-    attack: { st: 0, t: 0, hits: 0, buffer: 0 },
+    attack: { st: 0, t: 0, hits: 0, buffer: 0, dig: 0 },
     time: 0,
     phaseTime: 0,
     level: 1,

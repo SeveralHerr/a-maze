@@ -1726,7 +1726,15 @@ population.
   having already spent its `DEEP.MAX_BREAKS`, and a wall the floor cannot RECORD breaking does not
   break, because the save, the renderer's resync and the map all key on that list), and
   `spikedContact(state,
-  blocked)` answers whether the wall that just stopped the body is `SPIKED`. Spikes hurt through
+  blocked)` answers whether the wall that just stopped the body is `SPIKED`.
+- **A dig is a SWING, not a state change.** `AttackState` gains `dig`, seconds left of a pickaxe
+  stroke, set to `DEEP.DIG_SWING_S` by a successful `digWall` and aged by the same `stepSword` the
+  sword uses; the weapon view reports `tool:'sword'|'pick'` and the renderer blits
+  `CombatTextures.pick` instead of `.sword` while it runs. Without it the wall ahead simply ceased
+  to exist with the sword still in the player's hand — a hole opening by magic, which is what
+  `tools/shot-deep.mjs`'s `pickaxe-dig` shot had been photographing since the feature landed. The
+  sim is untouched: the wall still breaks on the frame the action is pressed, so nothing about the
+  dig's timing, its cost or its refusals depends on the animation. Spikes hurt through
   the same `hurtPlayer` a creature's blow does — i-frames, shake, hitstop — as
   `{type:'playerHit', kind:'spikes', …}`, so every piece of hurt feedback is inherited. A body held
   against the spikes is wounded again every `DEEP.SPIKE_TICK_S`: the collision solver zeroes the

@@ -3130,7 +3130,9 @@ export function createRaycaster(canvas, options) {
     if (combat === null) return -1;
     const weapon = /** @type {any} */ (view).weapon;
     if (!weapon) return -1;
-    const frames = combat.sword;
+    // Which tool is in the hand. A dig runs on the same card and the same clock as a swing — it is
+    // a swing, with a pickaxe on the end of it — so the only thing that changes here is the frames.
+    const frames = weapon.tool === 'pick' && combat.pick && combat.pick.length > 0 ? combat.pick : combat.sword;
     if (!frames || frames.length === 0) return -1;
     let fi = weapon.frame | 0;
     if (fi < 0) fi = 0;
@@ -3166,7 +3168,9 @@ export function createRaycaster(canvas, options) {
     const base = level << 8;
 
     // The motion smear, stroked BEFORE the blade so the blade always sits on top of its own trail.
-    if (weapon.st === 2 || (weapon.st === 3 && weapon.phase < 0.35)) {
+    // The sword only: a pickaxe is a heavy tool swung once into stone, and a speed streak behind it
+    // would say the opposite of what the weight of the thing is meant to say.
+    if (weapon.tool !== 'pick' && (weapon.st === 2 || (weapon.st === 3 && weapon.phase < 0.35))) {
       // How far the card itself has travelled since the tail of the trail was drawn. The smear
       // strokes the tip's path in CARD space; the card has slid under that path in the meantime, so
       // without undoing its travel the tail lands where the card is NOW and the whole streak reads

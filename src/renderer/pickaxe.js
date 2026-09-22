@@ -19,6 +19,7 @@
 
 import { C, RAMPS } from './palette.js';
 import { createMesh, lathe, renderMesh, tube } from './models.js';
+import { addFist } from './hand.js';
 
 /** @typedef {import('./models.js').Mesh} Mesh */
 
@@ -47,6 +48,11 @@ const PICK_MATS = [
   { ramp: RAMPS.steel, albedo: 0.3, spec: 0.4, shine: 20, ambient: 0.16 },
   // 3 the two points: pinned bright — they are the part that says "sharp".
   { ramp: RAMPS.steel, albedo: 1.15, spec: 1.6, shine: 50, ambient: 0.5 },
+  // 4 gauntlet and 5 knuckles: only the first-person swing uses these, and they are the SAME two
+  // materials the sword's hand is drawn with — the player has one pair of hands, and two tools whose
+  // gauntlets were tuned separately would be two different hands.
+  { ramp: RAMPS.gauntlet, albedo: 0.86, spec: 0.5, shine: 22, ambient: 0.34 },
+  { ramp: RAMPS.gauntlet, albedo: 1.05, spec: 0.7, shine: 26, ambient: 0.4 },
 ];
 
 /**
@@ -121,6 +127,135 @@ export function paintPickaxe(stipple, pick) {
       shadows: true,
       outline: true,
       ground: { index: C.void, contact: 5, stipple },
+    },
+    pick,
+    buf,
+  );
+  return buf;
+}
+
+// ─── The first-person swing (§4.13) ────────────────────────────────────────────
+
+/**
+ * Frames in the dig stroke. Eight, not fourteen: a dig has no telegraph to sell — the wall is down
+ * before the first frame is on screen — so the whole list is the blow and its recovery.
+ */
+export const PICK_SWING_FRAMES = 8;
+
+/**
+ * Where the fist sits on the card, and how far the head is from it, in texels.
+ *
+ * 30, not the pickup's 40. The head and the fist are a fixed distance apart, so the reach is the
+ * constraint on whether BOTH can be on a 64-texel card: at 40 every pose that put the head where a
+ * raised pick belongs put the fist at x 73, and the tool came out as a head with no hand on it —
+ * which is the exact defect this animation exists to fix, reintroduced at the other end.
+ */
+const SWING_ORIGIN_ROW = 58;
+const SWING_REACH = 30;
+
+/** How far the pickup's geometry is shrunk to reach `SWING_REACH`. */
+const SWING_SCALE = 0.75;
+
+/**
+ * The pickaxe as a HELD tool: the same geometry the pickup is built from, upright about the grip,
+ * with no lean and no slide (both of those exist to pose the thing standing on a floor), plus the
+ * gauntlet closed around the haft.
+ * @returns {Mesh}
+ */
+function pickSwingMesh() {
+  const m = createMesh();
+  // Haft, running up +y out of the fist. Shorter at the foot than the pickup's, because a hand is
+  // wrapped round that end and a stub of haft below the fist is all that shows.
+  lathe(m, [[0, -6], [2.3, -4], [2.1, 6], [2.0, 22], [2.4, 36], [2.7, 40]], 0, { segs: 10 });
+  // The eye: a squat collar round the top of the haft.
+  lathe(m, [[0, 36.5], [3.6, 37], [4, 39.5], [3.6, 42.5], [0, 43]], 2, { segs: 12 });
+  // The two arms: curved down toward their points, tapering — the shape that says "pick" rather
+  // than "hammer" (see the pickup's note).
+  for (let side = -1; side <= 1; side += 2) {
+    /** @type {Array<[number, number, number]>} */
+    const spine = [];
+    for (let k = 0; k <= 6; k++) {
+      const u = k / 6;
+      spine.push([side * (3 + u * 19), 40.5 - u * u * 5, 0]);
+    }
+    for (let k = 0; k < 6; k++) tube(m, [spine[k], spine[k + 1]], 3 - k * 0.4, k >= 5 ? 3 : 1, 6);
+    const tip = spine[6];
+    tube(m, [tip, [tip[0] + side * 3.2, tip[1] - 2.8, 0]], 0.7, 3, 5);
+  }
+  // The tool shrinks to `SWING_REACH`; the hand does NOT — it is a hand, and it is the same size
+  // whichever tool it is holding.
+  for (let i = 0; i < m.p.length; i++) m.p[i] *= SWING_SCALE;
+  return addFist(m, 4, 5);
+}
+
+/**
+ * Where the pickaxe sits for one frame of the stroke.
+ *
+ * The placement is DERIVED, exactly as the sword's is: `dx`/`dy` are solved so the head lands on
+ * the screen point (mx, my) whatever the roll is. Hand-typing the grip offset per pose is how five
+ * of the sword's fourteen poses ended up with the tip off the card — the grip is the one end of the
+ * tool nobody is looking at, so it is the one end that must not be the anchor.
+ * @param {number} i 0…`PICK_SWING_FRAMES`−1
+ * @returns {{roll:number, dx:number, dy:number, yaw:number}}
+ */
+function pickPose(i) {
+  /** @type {ReadonlyArray<readonly [number, number, number, number]>} */
+  const poses = [
+    // roll (radians, + = anticlockwise on screen), the screen point the HEAD sits on, and yaw.
+    // The stroke runs from the upper RIGHT down across the middle of the view, the same way the
+    // sword's does: two tools that cut in opposite directions read as two different hands.
+    [-0.55, 47, 26, 0.46], // 0 raised, head high and out to the right
+    [-0.30, 44, 23, 0.4], // 1 cocked: the last of the lift
+    [0.05, 39, 23, 0.32], // 2 breaking forward
+    [0.40, 34, 28, 0.24], // 3 driving down
+    [0.70, 30, 35, 0.18], // 4 the blow, head across the middle of the view
+    [0.50, 32, 33, 0.24], // 5 the rebound off the stone
+    [0.20, 37, 29, 0.32], // 6 recovering
+    [-0.30, 43, 25, 0.4], // 7 back toward rest
+  ];
+  const q = poses[i < 0 ? 0 : i >= poses.length ? poses.length - 1 : i];
+  const roll = q[0];
+  const dx = q[1] - 32 + Math.sin(roll) * SWING_REACH;
+  const dy = SWING_ORIGIN_ROW - q[2] - Math.cos(roll) * SWING_REACH;
+  return { roll, dx, dy, yaw: q[3] };
+}
+
+/**
+ * Paint one frame of the first-person dig into a fresh 64×64 index buffer.
+ * @param {number} i 0…`PICK_SWING_FRAMES`−1
+ * @param {Uint8Array} stipple out-param (unused: a held tool casts no ground shadow)
+ * @param {(ramp: Uint8Array, t: number, x: number, y: number) => number} pick ramp quantiser
+ * @returns {Uint8Array}
+ */
+export function paintPickSwing(i, stipple, pick) {
+  const buf = new Uint8Array(64 * 64);
+  const pose = pickPose(i);
+  const mesh = pickSwingMesh();
+  // Roll about the fist, then slide, exactly as the sword's poses do.
+  const c = Math.cos(pose.roll);
+  const sn = Math.sin(pose.roll);
+  for (let k = 0; k < mesh.p.length; k += 3) {
+    const x = mesh.p[k];
+    const y = mesh.p[k + 1];
+    mesh.p[k] = x * c - y * sn + pose.dx;
+    mesh.p[k + 1] = x * sn + y * c + pose.dy;
+    const nx = mesh.n[k];
+    const ny = mesh.n[k + 1];
+    mesh.n[k] = nx * c - ny * sn;
+    mesh.n[k + 1] = nx * sn + ny * c;
+  }
+  renderMesh(
+    mesh,
+    PICK_MATS,
+    {
+      yaw: pose.yaw,
+      pitch: 0,
+      originRow: SWING_ORIGIN_ROW,
+      // From the upper left, like the sword's: the two tools are in the same hand in the same
+      // corridor, and a lamp that moved between them would read as two different scenes.
+      light: [-0.55, 0.8, 0.6],
+      shadows: false,
+      outline: true,
     },
     pick,
     buf,

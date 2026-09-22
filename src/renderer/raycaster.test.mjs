@@ -2121,6 +2121,44 @@ test('combat: the hand is in frame, and the smear follows the card across the cu
   rc.dispose();
 });
 
+test('combat: a dig puts the PICKAXE on the card, not the sword (§4.13)', () => {
+  const maze = room();
+  const { rc, read } = makeRenderer();
+  rc.setCombatTextures(combat);
+  const view = makeView(maze, { player: { x: 2.5, y: 2.5, angle: 0 } });
+
+  /** @type {any} */ (view).weapon = null;
+  rc.render(view);
+  const bare = read().slice();
+
+  const shoot = (/** @type {any} */ weapon) => {
+    /** @type {any} */ (view).weapon = weapon;
+    rc.render(view);
+    const buf = read();
+    let n = 0;
+    for (let i = 0; i < bare.length; i++) if (bare[i] !== buf[i]) n++;
+    return { pixels: n, frame: buf.slice() };
+  };
+
+  // The whole point of the feature: before it, a dig showed the SWORD while a wall vanished ahead,
+  // which is a hole opening by magic. So the assertion is not "something was drawn" — it is that
+  // what was drawn is a DIFFERENT PICTURE from the sword at the same moment of the same swing.
+  const sword = shoot({ st: 2, frame: 6, phase: 0.5, kick: 1, sweep: 0, sweepBack: 0, tool: 'sword' });
+  const pick = shoot({ st: 2, frame: 6, phase: 0.5, kick: 1, sweep: 0, sweepBack: 0, tool: 'pick' });
+  assert.ok(pick.pixels > 400, `the pickaxe drew only ${pick.pixels} pixels`);
+  let differ = 0;
+  for (let i = 0; i < sword.frame.length; i++) if (sword.frame[i] !== pick.frame[i]) differ++;
+  assert.ok(differ > pick.pixels * 0.5, `the dig frame is ${differ} pixels from the sword frame: it is the same tool`);
+
+  // …and an unknown tool falls back to the sword rather than drawing nothing: a weapon view from an
+  // older save or a misspelled string must not leave the player's hands empty.
+  const odd = shoot({ st: 2, frame: 6, phase: 0.5, kick: 1, sweep: 0, sweepBack: 0, tool: 'trebuchet' });
+  let vsSword = 0;
+  for (let i = 0; i < sword.frame.length; i++) if (sword.frame[i] !== odd.frame[i]) vsSword++;
+  assert.equal(vsSword, 0, 'an unknown tool draws the sword');
+  rc.dispose();
+});
+
 test('combat: stats().weapon reports the pose that actually reached the framebuffer', () => {
   const maze = room();
   const { rc, read } = makeRenderer();

@@ -33,7 +33,7 @@ import { createRng, randomSeed } from './core/rng.js';
 
 import { createStore } from './state/store.js';
 import { createInitialState, reducer } from './state/game.js';
-import { AUTO, COMBAT, UNLOCKS, WORLD, deepParams, levelParams } from './state/balance.js';
+import { AUTO, COMBAT, DEEP, UNLOCKS, WORLD, deepParams, levelParams } from './state/balance.js';
 import { createDeepFx } from './deep-fx.js';
 import { clearRun, loadPersist, loadRun, savePersist, saveRun } from './state/save.js';
 import { snapshotCheckpoint, snapshotMidLevel, summarizeRunSave } from './state/runsave.js';
@@ -47,7 +47,7 @@ import { createMazeClient } from './maze/client.js';
 import { SMEAR_POSES, createRaycaster } from './renderer/raycaster.js';
 import { createTextures } from './renderer/textures.js';
 import { createTilesetTextures, tilesetIndexById, tilesetIndexForLevel } from './renderer/tilesets/index.js';
-import { SWORD_FRAMES, startCombatTextures } from './renderer/enemies.js';
+import { PICK_SWING_FRAMES, SWORD_FRAMES, startCombatTextures } from './renderer/enemies.js';
 import { createPost } from './renderer/post.js';
 import { PARTICLE, PARTICLE_COLORS } from './renderer/particles.js';
 
@@ -1358,7 +1358,7 @@ function boot() {
    * The single weapon view block (New Descent, §4.11), mutated in place like the render view itself.
    * @type {{st:number, frame:number, phase:number, kick:number}}
    */
-  const weaponState = { st: 0, frame: 0, phase: 0, kick: 0, sweep: 0, sweepBack: 0 };
+  const weaponState = { st: 0, frame: 0, phase: 0, kick: 0, sweep: 0, sweepBack: 0, tool: 'sword' };
 
   /**
    * Which sword frame this moment of the swing shows, and how much recoil goes with it.
@@ -1367,7 +1367,7 @@ function boot() {
    * clock, so the frame on screen is always the frame the simulation is actually in — a wind-up the
    * player can read is only a fair telegraph if it lasts exactly as long as the wind-up does.
    * @param {GameState} state
-   * @returns {{st:number, frame:number, phase:number, kick:number, sweep:number, sweepBack:number}}
+   * @returns {{st:number, frame:number, phase:number, kick:number, sweep:number, sweepBack:number, tool:string}}
    */
   function weaponView(state) {
     const atk = /** @type {any} */ (state).attack;
@@ -1428,6 +1428,25 @@ function boot() {
     weaponState.kick = kick;
     weaponState.sweep = sweep;
     weaponState.sweepBack = sweepBack;
+    weaponState.tool = 'sword';
+
+    // A dig overrides the card: the pickaxe is in the hand for `DEEP.DIG_SWING_S` after a wall
+    // falls, and it is what the player has to see, because the wall is already gone. It runs its
+    // own eight frames on its own timer rather than borrowing the sword's state machine — the sword
+    // may be mid-swing at the same moment, and a dig is not a cut.
+    const dig = atk ? atk.dig : 0;
+    if (dig > 0) {
+      const done = clamp01(1 - dig / DEEP.DIG_SWING_S);
+      weaponState.tool = 'pick';
+      weaponState.st = 2;
+      weaponState.phase = done;
+      weaponState.frame = Math.min(PICK_SWING_FRAMES - 1, (done * PICK_SWING_FRAMES) | 0);
+      // The card drives forward into the blow and settles back out of it: the same signed kick the
+      // sword uses, so the two tools share one language of recoil.
+      weaponState.kick = done < 0.55 ? done / 0.55 : (1 - done) / 0.45;
+      weaponState.sweep = 0;
+      weaponState.sweepBack = 0;
+    }
     return weaponState;
   }
 

@@ -37,6 +37,7 @@
     "creature-gorger.js",
     "creature-thief.js",
     "carried-flame.js",
+    "hand.js",
     "sword.js",
     "pickaxe.js",
     "wallfx.js",

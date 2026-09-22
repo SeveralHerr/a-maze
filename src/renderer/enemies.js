@@ -56,8 +56,9 @@
  */
 
 import { createRng } from '../core/rng.js';
+import { RAMPS } from './palette.js';
 import { renderMesh } from './models.js';
-import { AREA, finishStippled } from './textures.js';
+import { AREA, finishStippled, rampPickChunky, rampPickFlat } from './textures.js';
 import { SHADOW_INDEX, keepOnCard } from './creature-kit.js';
 import { CRAWLER } from './creature-crawler.js';
 import { WRAITH } from './creature-wraith.js';
@@ -65,9 +66,11 @@ import { GORGER } from './creature-gorger.js';
 import { THIEF, THIEF_CARRY_ROW } from './creature-thief.js';
 import { FLAME_FOOT_ROW, FLAME_FRAMES, paintCarriedFlame } from './carried-flame.js';
 import { SWORD_FRAMES, measureSwordTip, paintSword } from './sword.js';
+import { PICK_SWING_FRAMES, paintPickSwing } from './pickaxe.js';
 
 export { SHADOW_INDEX } from './creature-kit.js';
 export { SWORD_FRAMES, SWORD_SMEAR_FRAMES, measureSwordTip } from './sword.js';
+export { PICK_SWING_FRAMES } from './pickaxe.js';
 export { FLAME_FRAMES } from './carried-flame.js';
 
 /** @typedef {import('./textures.js').Texture} Texture */
@@ -183,6 +186,7 @@ export const FLAME_ART = Object.freeze({ scale: 0.5, footRow: FLAME_FOOT_ROW, ca
  * @property {Texture[]} thief    the same layout — the Pilferer (§4.13)
  * @property {Texture[]} flame    `FLAME_FRAMES` frames of the stolen torch, emissive (§4.13)
  * @property {Texture[]} sword    `SWORD_FRAMES` first-person poses, idle → recover
+ * @property {Texture[]} pick     `PICK_SWING_FRAMES` first-person dig poses (§4.13)
  * @property {{x:number,y:number}[]} tips  where each painted pose's point actually is, in card
  *   texels — MEASURED off the frame once it exists, because the point the pose's geometry asks for
  *   is off the card on three of them and the renderer strokes the motion smear along this path
@@ -305,6 +309,7 @@ export function startCombatTextures(seed = 0xa11a2e) {
     thief: new Array(ENEMY_FRAME_COUNT),
     flame: new Array(FLAME_FRAMES),
     sword: new Array(SWORD_FRAMES),
+    pick: new Array(PICK_SWING_FRAMES),
     tips: new Array(SWORD_FRAMES),
   };
   // One flat list of thunks, so the budget is simply "how many of these to run".
@@ -344,6 +349,16 @@ export function startCombatTextures(seed = 0xa11a2e) {
       // Measured here, off the frame that was just painted — the only place both the pose and its
       // rasterisation exist at once, and the only place the answer can be true.
       set.tips[i] = measureSwordTip(set.sword[i].indices);
+    });
+  }
+  for (let i = 0; i < PICK_SWING_FRAMES; i++) {
+    work.push(() => {
+      // The same quantiser split the sword uses: flat on steel so the blade's bands hold together,
+      // chunky on everything else.
+      set.pick[i] = finishStippled(
+        (st) => paintPickSwing(i, st, (ramp, t, x, y) => (ramp === RAMPS.steel ? rampPickFlat(ramp, t) : rampPickChunky(ramp, t, x, y))),
+        false,
+      );
     });
   }
 

@@ -190,6 +190,11 @@ export function digWall(state) {
     return false;
   }
   run.picks--;
+  // Start the stroke that the player sees. The wall is ALREADY down — this resolves nothing and is
+  // never read back by the sim, so the dig's timing, cost and refusals do not depend on it. It
+  // exists because a wall ceasing to exist with a sword still in your hand is a hole opening by
+  // magic, and that is what the feature looked like until it had one (§4.13).
+  if (state.attack) state.attack.dig = DEEP.DIG_SWING_S;
   state.events.push({ type: 'dig', ok: true, why: '', x: hx, y: hy });
   return true;
 }

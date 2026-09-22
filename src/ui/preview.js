@@ -309,7 +309,7 @@ const state = {
   // `buffer` joined `AttackState` in §3 with this wave's contract catch-up; PRESENT here for the
   // same reason as every other field in this literal — the harness state must have `GameState`'s
   // real shape or it stops standing in for one.
-  attack: { st: 0, t: 0, hits: 0, buffer: 0 },
+  attack: { st: 0, t: 0, hits: 0, buffer: 0, dig: 0 },
   // The unlocks wave's fields (§4.9): a purse part-spent, a few ranks owned, and — with `?boon=1`
   // or `?screen=boon` — a boon waiting on the level-complete screen.
   progress: classicProfile.progress,

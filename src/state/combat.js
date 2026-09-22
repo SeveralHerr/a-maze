@@ -435,6 +435,13 @@ export function startAttack(state) {
 function stepSword(state, dt, held) {
   const atk = state.attack;
   if (!atk) return;
+  // The pickaxe stroke ages on the same clock as the sword, and on the same clock in hitstop, so
+  // the two weapons can never drift apart on screen. It resolves nothing: `digWall` broke the wall
+  // before this ever ran (§4.13).
+  if (atk.dig > 0) {
+    atk.dig -= dt;
+    if (atk.dig < 0) atk.dig = 0;
+  }
   if (atk.st === SW_IDLE) {
     // Held down, or a press buffered during the last recovery: swing again. Holding the button is
     // how every player tests a weapon, and one swing per press-and-hold reads as a broken control.
@@ -986,6 +993,10 @@ export function resetLevelCombat(state) {
     atk.st = SW_IDLE;
     atk.t = 0;
     atk.hits = 0;
+    atk.buffer = 0;
+    // …and the pickaxe stroke, or a dig on the last frame of a floor hands the next one a tool
+    // swinging at nothing.
+    atk.dig = 0;
   }
   state.run.iframes = 0;
   state.derived.threat = 0;
