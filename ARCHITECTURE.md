@@ -549,7 +549,10 @@ reaches `#overlay` and both pointer lock and the virtual stick die silently.
   `shouldGrabFocus({headless, embedded}) → boolean` (`!headless && embedded`).
   An iframe **does not own the keyboard until something focuses it**: measured in Chrome against
   `tools/embed.html`, a freshly loaded framed game received **0** of three `w` presses, and
-  `window.focus()` from inside the frame made all three arrive. `createFocusGrab` listens on the
+  `window.focus()` from inside the frame made all three arrive. `createFocusGrab` calls
+  `grab()` **once when it is built** (itch focuses its iframe on "Run game", but Chromium loses that
+  focus when the cross-site frame navigates, so a key pressed before the mouse moves went to the
+  page), then listens on the
   window in **capture** and **passive** for `pointerover`, `pointerdown`, `touchstart` and
   `splash:gesture`, and calls `window.focus()` on the first of them that finds
   `document.hasFocus() === false`. Capture, because `src/splash.js` swallows the skipping press and
@@ -1157,8 +1160,8 @@ pointer-lock loss excepted while Auto Explore drives — §4.10); the
 cursor is hidden only while the pointer is locked (`body.locked`).
 Inside an embed the page also has to **take** the keyboard before it can lose it:
 `createFocusGrab()` (§4.3 `focus.js`) is built when
-`shouldGrabFocus({headless: ?headless=1, embedded: window.self !== window.top})`, grabs on the
-player's arrival over the game, and grabs again on leaving fullscreen (which hands the keyboard
+`shouldGrabFocus({headless: ?headless=1, embedded: window.self !== window.top})`, grabs as it is
+built, on the player's arrival over the game, and again on leaving fullscreen (which hands the keyboard
 back to the page around the frame). `shutdown()` destroys it.
 
 **Fullscreen** _(itch.io embed)_: browsers only honour `requestFullscreen` inside a user gesture, so

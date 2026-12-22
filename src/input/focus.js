@@ -17,15 +17,19 @@
  * **Why a press is not enough to hang this on.** A trusted click focuses the frame by itself in
  * Chrome. But `src/splash.js` swallows the press that skips the logo and the menus swallow the one
  * that hits a button, and both call `preventDefault()` — which is exactly what suppresses the
- * default focus on engines that move it as the press's default action. The player's *first* two
- * presses are therefore the two least likely to focus anything, on precisely the browsers where
- * clicking would otherwise have been enough. So the grab runs when the pointer **arrives over the
- * game** as well as when it presses, and cannot be cancelled by a later handler.
+ * default focus on engines that move it as the press's default action. Measured in cross-site
+ * Chromium on the build before this file existed: clicking "New Descent" started the run, went
+ * fullscreen, and left `hasFocus()` false with 0 key presses delivered. So the grab runs when the
+ * pointer **arrives over the game** as well as when it presses, and cannot be cancelled by a later
+ * handler.
  *
- * **Why not simply grab at load.** Nothing stops it, and it would also serve a player who never
- * touches a mouse — but on itch it yanks the keyboard (and possibly the scroll position) away from
- * someone still reading the page while the game loads. Waiting for the pointer to reach the game
- * costs that player nothing: they have to come to it to play it.
+ * **Why it also grabs once when it is built.** itch.io does focus its iframe when "Run game" is
+ * pressed. Chromium (Chrome, Brave, Edge) isolates the game's origin in another process, and the
+ * focus does not survive the frame's navigation there: measured in Chromium with a cross-site
+ * parent, the parent's `activeElement` is the iframe while `document.hasFocus()` in the game is
+ * false, and 3 of 3 presses go to the store page. With only the arrival events, a player who presses
+ * "Run game" and then a key without moving the mouse still had a dead keyboard. The frame exists
+ * because the player pressed that button, so taking the keyboard is finishing what the host began.
  */
 
 import { createLogger } from '../core/log.js';
@@ -55,6 +59,8 @@ const GRAB_EVENTS = ['pointerover', 'pointerdown', 'touchstart', 'splash:gesture
  */
 
 /**
+ * Take the keyboard now, and again whenever the player arrives at the game without it.
+ *
  * @param {{env?: {window?: any, document?: any}}} [opts]
  *   `env` injects `{window, document}` for Node tests.
  * @returns {FocusGrab}
@@ -94,6 +100,7 @@ export function createFocusGrab(opts) {
     // and it has to run before any handler that stops propagation (the splash swallows in capture).
     for (const type of GRAB_EVENTS) win.addEventListener(type, onArrive, { capture: true, passive: true });
   }
+  grab(); // finish the focus the host page started (see the file header)
 
   return {
     grab,

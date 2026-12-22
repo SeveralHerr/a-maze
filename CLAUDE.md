@@ -25,7 +25,8 @@ node tools/verify.mjs --tag x     # headless Chrome autopilot run → logs/x.jso
                                   #   --seed N --soak 20 --fps 5 --url ... --keep-open
 ```
 `/tools/embed.html` (dev-server only, never deployed) frames the game the way itch.io does — the
-one place a **framed-only** defect is reproducible locally. Read `iframe.contentDocument.hasFocus()`
+one place a **framed-only** defect is reproducible locally. The frame is cross-site on purpose, so
+read `document.hasFocus()` in the frame's own devtools context, not through `contentDocument`,
 and count `keydown`s delivered to the frame; do not trust a screenshot, and check
 `document.visibilityState` before believing anything about timers, rAF or fullscreen there.
 Useful URLs while the dev server is up:

@@ -23,10 +23,16 @@ import { createFakeEnv } from './fake-dom.test-util.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
-/** @returns {{env: any, win: any, doc: any, fg: ReturnType<typeof createFocusGrab>}} */
+/**
+ * A grab whose frame has lost the keyboard again since it was built, so each event test measures
+ * the event and not the grab at creation (which has its own test).
+ * @returns {{env: any, win: any, doc: any, fg: ReturnType<typeof createFocusGrab>}}
+ */
 function setup() {
   const env = createFakeEnv();
   const fg = createFocusGrab({ env: { window: env.window, document: env.document } });
+  env.document.focused = false;
+  env.window.focusCalls = 0;
   return { env, win: env.window, doc: env.document, fg };
 }
 
@@ -55,6 +61,22 @@ test('shouldGrabFocus: only inside an embed, never headless', () => {
   }
   assert.equal(shouldGrabFocus(/** @type {any} */ (undefined)), false, 'garbage is a no');
   assert.equal(shouldGrabFocus({ embedded: true }), true, 'headless absent means not headless');
+});
+
+test('building the grab takes the keyboard at once, with no pointer event', () => {
+  // The itch.io case the arrival events cannot reach: "Run game", then a key, mouse never moved.
+  const env = createFakeEnv();
+  assert.equal(env.document.hasFocus(), false, 'a framed document starts without the keyboard');
+  const fg = createFocusGrab({ env: { window: env.window, document: env.document } });
+  assert.equal(env.window.focusCalls, 1);
+  assert.equal(env.document.hasFocus(), true);
+  fg.destroy();
+
+  // A frame that already has the keyboard is left alone.
+  const had = createFakeEnv();
+  had.document.focused = true;
+  createFocusGrab({ env: { window: had.window, document: had.document } }).destroy();
+  assert.equal(had.window.focusCalls, 0);
 });
 
 test('every arrival event takes the keyboard for a frame that does not have it', () => {
